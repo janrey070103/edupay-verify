@@ -14,16 +14,23 @@ const extractToken = (raw) => {
   const value = raw.trim();
   try { return JSON.parse(value).token || value; } catch { return value; }
 };
-const examLabel = (exam) => `${exam.subjectCode} – ${exam.subject} · ${exam.examType}${exam.room ? ` · Room ${exam.room}` : ""} · ${exam.schedule || ""}`;
+const TERMS = { Prelim: "Prelim", Midterm: "Midterm", PreFinal: "Pre-Finals", Final: "Finals" };
+const examLabel = (exam) => `${exam.subjectCode} – ${exam.subject} · ${TERMS[exam.examType] || exam.examType}${exam.courseSection ? ` · ${exam.courseSection}` : ""} · ${exam.schedule || ""}`;
+/** "BSIT-1A" from course, year and section. */
+const classOf = (person) => (person?.course ? `${person.course}${person.yearLevel ? `-${person.yearLevel}` : ""}${person.section || ""}` : "—");
 
-const ResultRows = ({ rows }) => (
-  <dl className="mt-4 space-y-1 text-sm">
-    {rows.map(([label, value]) => (
-      <div key={label} className="flex justify-between gap-4 border-b border-gray-100 py-2">
-        <dt className="text-gray-500">{label}</dt><dd className="text-right font-semibold text-gray-800">{value || "—"}</dd>
-      </div>
-    ))}
-  </dl>
+/** One titled group of label / value rows. */
+const ResultGroup = ({ title, rows }) => (
+  <div className="mt-4">
+    <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-400">{title}</h3>
+    <dl className="mt-1 text-sm">
+      {rows.filter(([, value]) => value).map(([label, value]) => (
+        <div key={label} className="flex justify-between gap-4 border-b border-gray-100 py-2">
+          <dt className="text-gray-500">{label}</dt><dd className="text-right font-semibold text-gray-800">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  </div>
 );
 
 export default function TeacherProctor() {
@@ -33,7 +40,6 @@ export default function TeacherProctor() {
   const busyRef = useRef(false);
   const [exams, setExams] = useState(null);
   const [examId, setExamId] = useState("");
-  const [manualCode, setManualCode] = useState("");
   const [result, setResult] = useState(null); // { kind: "verified" | "locked", data }
   const [verifiedList, setVerifiedList] = useState([]);
   const [error, setError] = useState("");
@@ -63,7 +69,7 @@ export default function TeacherProctor() {
     if (busyRef.current) return;
     if (!examId) { setError("Select the exam you are proctoring before scanning."); return; }
     const token = extractToken(raw);
-    if (!token) { setError("Scan or paste a QR code first."); return; }
+    if (!token) { setError("This is not an exam permit QR code."); return; }
     stopCamera();
     busyRef.current = true;
     setLoading(true);
@@ -73,7 +79,6 @@ export default function TeacherProctor() {
       const data = await scanExamPermit(token, examId);
       setResult({ kind: "verified", data });
       setVerifiedList((list) => [{ ...data.student, at: data.verifiedAt }, ...list.filter((item) => item.studentId !== data.student.studentId)]);
-      setManualCode("");
     } catch (err) {
       const body = err.response?.data;
       if (body?.locked) setResult({ kind: "locked", data: body });
@@ -96,7 +101,7 @@ export default function TeacherProctor() {
       else controls.stop();
     } catch {
       if (cameraRunRef.current === cameraRun) {
-        setCameraMessage("Could not open the camera. Check browser permission or paste the QR payload.");
+        setCameraMessage("Could not open the camera. Allow camera access in the browser and try again.");
       }
     }
   };
@@ -105,7 +110,7 @@ export default function TeacherProctor() {
   return <div className="mx-auto grid w-full gap-4 lg:grid-cols-2">
     <section className="rounded-xl border border-gray-100 bg-white p-5 shadow-sm">
       <h2 className="text-lg font-bold text-gray-800">Scan Exam Permit</h2>
-      <p className="mt-1 text-sm text-gray-500">Choose the exam you are proctoring now. Each QR is verified once per subject; only students of that course and year level are accepted.</p>
+      <p className="mt-1 text-sm text-gray-500">Choose the exam you are proctoring now. Each QR is verified once per subject; only students of your section are accepted.</p>
       <label htmlFor="scan-exam" className="mt-5 block text-sm font-semibold text-gray-700">Exam you are proctoring today</label>
       {exams === null ? (
         <p className="mt-2 flex items-center gap-2 text-sm text-gray-500"><IconLoader className="h-4 w-4" /> Loading your exams…</p>
@@ -120,7 +125,7 @@ export default function TeacherProctor() {
       )}
       {selected && (
         <p className="mt-2 text-xs text-gray-500">
-          Accepts: <strong>{selected.course || "course not set"}</strong> · {yearLabel(selected.courseYear)} · {selected.examType} permits
+          Accepts: <strong>{selected.courseSection || selected.course || "course not set"}</strong> · {yearLabel(selected.courseYear)} · {TERMS[selected.examType] || selected.examType} permits
         </p>
       )}
       <video ref={videoRef} muted playsInline className="mt-5 aspect-video w-full rounded-lg bg-gray-950 object-cover" />
@@ -129,15 +134,11 @@ export default function TeacherProctor() {
         <button type="button" onClick={stopCamera} className="min-h-11 rounded-lg border border-gray-200 px-4 font-bold text-gray-700">Stop camera</button>
       </div>
       {cameraMessage && <p className="mt-3 text-sm text-amber-700">{cameraMessage}</p>}
-      <label htmlFor="scan-code" className="mt-5 block text-sm font-semibold text-gray-700">QR payload or token</label>
-      <textarea id="scan-code" rows={3} value={manualCode} onChange={(e) => setManualCode(e.target.value)}
-        className="mt-1 w-full rounded-lg border border-gray-200 p-3 focus:border-sti-blue focus:outline-none" />
-      <button type="button" onClick={() => verify(manualCode)} disabled={loading || !manualCode.trim() || !examId}
-        aria-busy={loading}
-        className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg bg-sti-gold px-5 font-black text-sti-blue disabled:opacity-50">
-        {loading && <IconLoader className="h-4 w-4" />}
-        {loading ? "Verifying…" : "Verify permit"}
-      </button>
+      {loading && (
+        <p role="status" className="mt-3 flex items-center gap-2 text-sm font-semibold text-sti-blue">
+          <IconLoader className="h-4 w-4" /> Verifying permit…
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           <IconXCircle className="mt-0.5 h-4 w-4 shrink-0" /> {error}
@@ -147,27 +148,34 @@ export default function TeacherProctor() {
 
     <section className="rounded-xl border border-gray-100 bg-white p-5 shadow-sm" aria-live="polite">
       <h2 className="text-lg font-bold text-gray-800">Verification result</h2>
-      {!result ? <p className="mt-5 text-sm text-gray-500">Scan a permit to see the student, subject, room and verification time.</p> : (
+      {!result ? <p className="mt-5 text-sm text-gray-500">Scan a permit to see the student, the exact exam and who proctored it.</p> : (
         <>
           {result.kind === "verified" ? (
-            <div className="mt-5 rounded-lg border border-green-200 bg-green-50 p-5 text-center">
-              <p className="flex items-center justify-center gap-2 text-2xl font-black text-green-800"><IconCheckCircle className="h-7 w-7" /> VERIFIED</p>
-              <p className="text-sm font-semibold text-green-700">{exam?.subjectCode} – {exam?.subject}</p>
+            <div className="mt-5 rounded-lg border border-green-200 bg-green-50 p-4 text-center">
+              <p className="flex items-center justify-center gap-2 text-lg font-black text-green-800">
+                <IconCheckCircle className="h-6 w-6" /> Proctored by: {result.data.verifiedBy?.name || "Proctor"}
+              </p>
+              <p className="text-sm font-semibold text-green-700">at {timePH(result.data.verifiedAt, { timeStyle: "short" })}</p>
             </div>
           ) : (
-            <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-5 text-center">
-              <p className="flex items-center justify-center gap-2 text-2xl font-black text-amber-800"><IconLock className="h-7 w-7" /> ALREADY USED</p>
-              <p className="text-sm font-semibold text-amber-800">{result.data.message}</p>
+            <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-center">
+              <p className="flex items-center justify-center gap-2 text-lg font-black text-amber-800"><IconLock className="h-6 w-6" /> Already used for this exam</p>
+              <p className="text-sm font-semibold text-amber-800">
+                Proctored by: {result.data.verifiedBy?.name || "a proctor"} at {timePH(result.data.verifiedAt, { timeStyle: "short" })}
+              </p>
             </div>
           )}
-          <ResultRows rows={[
-            ["Student", result.data.student?.name], ["Student ID", result.data.student?.studentId],
-            ...(result.kind === "verified" ? [["Course / Year", `${result.data.student?.course || "—"} · ${yearLabel(result.data.student?.yearLevel)}`]] : []),
+          <ResultGroup title="Student" rows={[
+            ["Name", result.data.student?.name],
+            ["Student ID", result.data.student?.studentId],
+            ["Class", result.data.student?.course ? classOf(result.data.student) : null],
+          ]} />
+          <ResultGroup title="Exam" rows={[
             ["Subject", exam ? `${exam.subjectCode} – ${exam.subject}` : null],
-            ["Exam", exam ? `${exam.examType} · ${exam.course || "—"} · ${yearLabel(exam.courseYear)}` : null],
-            ["Room", exam?.room], ["Schedule", exam?.schedule],
-            ["Verified by", result.data.verifiedBy?.name],
-            ["Verified at", timePH(result.data.verifiedAt, { dateStyle: "medium", timeStyle: "short" })],
+            ["Term", exam ? `${TERMS[exam.examType] || exam.examType} exam` : null],
+            ["Date", exam ? timePH(exam.examDate, { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : null],
+            ["Time", exam?.schedule],
+            ["Section", exam?.section || (exam ? classOf({ course: exam.course, yearLevel: exam.courseYear }) : null)],
           ]} />
         </>
       )}

@@ -21,7 +21,8 @@ const { startReminderJobs } = require("./services/reminderService");
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+// 2 MB: enough for a bulk student import (up to 2,000 rows).
+app.use(express.json({ limit: "2mb" }));
 
 app.use("/api/auth", authRoutes);
 app.use("/api/payments", paymentRoutes);

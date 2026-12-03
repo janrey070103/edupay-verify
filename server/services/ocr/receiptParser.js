@@ -206,25 +206,69 @@ const confirmStudentId = (text, studentId) => {
   return { status: statusFrom(score, 0.9, target.length >= 9 ? 0.55 : 0.7), score: Math.round(score * 100) / 100 };
 };
 
+/** Letters only, uppercase, accents removed ("Peña" -> "PENA"). */
+const nameLetters = (value) => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .toUpperCase().replace(/[^A-Z]/g, "");
+
+/**
+ * Does the receipt show the student's name? The last name and the first word
+ * of the first name are looked for anywhere in the text (OCR-tolerant), since
+ * remittance slips print "LASTNAME, FIRSTNAME" or "FIRSTNAME LASTNAME".
+ */
+// Name extensions are not always printed ("VARCA JR., ROMUALDO" or "VARCA, ROMUALDO").
+const withoutExtension = (value) => String(value || "").replace(/[\s,.]+(jr|sr|ii|iii|iv|v)\.?\s*$/i, "");
+
+const confirmName = (text, { firstName, lastName } = {}) => {
+  const last = nameLetters(withoutExtension(lastName));
+  const first = nameLetters(String(firstName || "").trim().split(/\s+/)[0]);
+  if (last.length < 2 || first.length < 2) return { status: "not_found", score: 0 };
+  const haystack = nameLetters(text);
+  const lastScore = bestWindow(haystack, last);
+  const firstScore = bestWindow(haystack, first);
+  const score = Math.round(Math.min(lastScore, firstScore) * 100) / 100;
+  if (lastScore >= 0.85 && firstScore >= 0.8) return { status: "matched", score };
+  if (lastScore >= 0.75 && firstScore >= 0.6) return { status: "partial", score };
+  return { status: "not_found", score };
+};
+
 // ---------- references found on the receipt ----------
 
 const REFERENCE_LABEL = /\b(ref(?:erence)?\.?\s*(?:no\.?|number|#)?|transaction\s*(?:no\.?|code|number)(?:\s*\/\s*reference)?|control\s*(?:no\.?|number)|kptn|trace\s*no\.?|receipt\s*no\.?|o\.?r\.?\s*no\.?|invoice\s*no\.?)\s*[:#.]?\s*([A-Z0-9][A-Z0-9-]{3,30}(?:[ \t][A-Z0-9]{1,8}){0,3})/gi;
 
-/** Reference-like values printed next to a known label. */
+// Words that can follow a "Ref No." label but are never the reference itself.
+const NOT_A_REFERENCE = new Set(["AMOUNT", "NUMBER", "RECEIPT", "TRANSACTION", "CONTROL", "PAYMENT", "SENDER", "RECEIVER",
+  "BRANCH", "STATUS", "SUCCESSFUL", "REFERENCE", "INVOICE", "CUSTOMER", "ACCOUNT", "DETAILS", "PURPOSE", "TUITION"]);
+
+/**
+ * Reference-like values printed next to a known label. A reference usually has
+ * digits ("1023 456 789012"); a code of capital letters only is also accepted
+ * when it is one word of 6+ letters that is not an ordinary receipt word
+ * (e.g. M Lhuillier "BP Ref No. KBPNXFRRJEZ").
+ */
 const parseReferences = (text) => {
   const refs = [];
   let match;
   REFERENCE_LABEL.lastIndex = 0;
   while ((match = REFERENCE_LABEL.exec(String(text || "")))) {
     const value = match[2].trim();
-    if (/\d/.test(value)) refs.push({ label: match[1].replace(/\s+/g, " ").trim(), value });
+    const label = match[1].replace(/\s+/g, " ").trim();
+    const word = value.split(/\s+/)[0];
+    if (NOT_A_REFERENCE.has(word.toUpperCase())) continue; // e.g. "Reference No. AMOUNT 5,000"
+    if (/\d/.test(value)) { refs.push({ label, value }); continue; }
+    if (/^[A-Z]{6,30}$/.test(word) && !NOT_A_REFERENCE.has(word)) refs.push({ label, value: word });
   }
-  return refs;
+  // STI WNU cashier invoices: the invoice number printed by the cashier as
+  // "in129479" (also read as "n129479"), the same number as "INVOICE No 129479".
+  const invoice = /(?:^|[^A-Z0-9])i?n\s?(\d{6,7})(?!\d)/gi;
+  while ((match = invoice.exec(String(text || "")))) refs.push({ label: "Invoice No.", value: match[1] });
+  // References with digits first (they are the most common and least ambiguous).
+  return refs.sort((a, b) => Number(/\d/.test(b.value)) - Number(/\d/.test(a.value)));
 };
 
 // ---------- dates ----------
 
-const MONTHS = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+// NOY and 0CT are common misreads of NOV and OCT.
+const MONTHS = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, "0CT": 9, NOV: 10, NOY: 10, DEC: 11 };
 const manilaDate = (year, month, day) => {
   const date = new Date(Date.UTC(year, month, day, 4)); // noon in Manila, safe from timezone shifts
   return date.getUTCMonth() === month && date.getUTCDate() === day ? date : null;
@@ -234,8 +278,12 @@ const manilaDate = (year, month, day) => {
  * Dates on the receipt. Numeric dates are read as MM/DD/YYYY (the format on
  * Philippine remittance forms, e.g. Palawan "06/01/2025" = June 1, 2025).
  */
+// Lines with the form printer's details ("Date Issued: May 14, 2025",
+// "Accreditation ... Issued 3-1-2024"), not the date of the payment.
+const PRINTER_LINE = /ssued|accreditation|authority\s*to\s*print|permit\s*no|printer|publishing/i;
+
 const parseDates = (text) => {
-  const source = String(text || "");
+  const source = String(text || "").split(/\r?\n/).filter((line) => !PRINTER_LINE.test(line)).join("\n");
   const found = [];
   const push = (date) => { if (date && date.getUTCFullYear() >= 2000 && date.getUTCFullYear() <= 2100) found.push(date); };
   let m;
@@ -243,11 +291,25 @@ const parseDates = (text) => {
   while ((m = iso.exec(source))) push(manilaDate(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
   const us = /\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b/g;
   while ((m = us.exec(source))) push(manilaDate(Number(m[3]), Number(m[1]) - 1, Number(m[2])));
-  const named = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?\s+(\d{1,2}),?\s+(20\d{2})\b/gi;
+  // "NOV 17, 2026", "NOV 17 2026" and "NOV 172026" (the space lost when read).
+  const named = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|0CT|NOV|NOY|DEC)[A-Z]*\.?\s+(\d{1,2}),?\s*(20\d{2})\b/gi;
   while ((m = named.exec(source))) push(manilaDate(Number(m[3]), MONTHS[m[1].toUpperCase()], Number(m[2])));
   const dayFirst = /\b(\d{1,2})\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?,?\s+(20\d{2})\b/gi;
   while ((m = dayFirst.exec(source))) push(manilaDate(Number(m[3]), MONTHS[m[2].toUpperCase()], Number(m[1])));
   return found;
+};
+
+/**
+ * School year and semester printed on an STI invoice ("SY/TERM: 1st, 2026-27")
+ * -> { semester: "1st Semester", schoolYear: "2026-2027" }, or null.
+ */
+const parseSchoolTerm = (text) => {
+  const m = String(text || "").match(/\b(1st|2nd|first|second)[\s,.]+(20\d{2})\s*[-–]\s*(\d{2,4})\b/i);
+  if (!m) return null;
+  const first = Number(m[2]);
+  const second = Number(m[3].length === 2 ? `${String(first).slice(0, 2)}${m[3]}` : m[3]);
+  if (second !== first + 1) return null;
+  return { semester: /^(1st|first)$/i.test(m[1]) ? "1st Semester" : "2nd Semester", schoolYear: `${first}-${second}` };
 };
 
 // ---------- payment mode hints ----------
@@ -255,9 +317,37 @@ const parseDates = (text) => {
 const CHANNEL_HINTS = [
   { channel: "palawan", pattern: /palawan|pera\s*padala/i },
   { channel: "mlhuillier", pattern: /lhuillier|kwarta\s*padala|\bkptn\b/i },
-  { channel: "online", pattern: /gcash|g-cash|\bmaya\b|paymaya|instapay|pesonet|e-?wallet/i },
-  { channel: "bank", pattern: /\b(bdo|bpi|landbank|metrobank|security\s*bank|unionbank|pnb|chinabank|rcbc|eastwest|deposit\s*slip)\b/i },
+  { channel: "online", pattern: /gcash|g-cash|\bmaya\b|paymaya|instapay|pesonet|e-?wallet|shopeepay|grabpay|coins\.ph|online\s*payment|payment\s*successful|transaction\s*successful|e-?receipt/i },
+  { channel: "bank", pattern: /\b(bdo|bpi|landbank|metrobank|security\s*bank|unionbank|pnb|chinabank|rcbc|eastwest|psbank|aub|deposit\s*slip|bank\s*transfer|fund\s*transfer|over\s*the\s*counter)\b/i },
+  { channel: "sti", pattern: /sti\s*west\s*negros|west\s*negros\s*university|\bofficial\s*receipt\b|\bo\.?\s?r\.?\s*no\b/i },
 ];
+
+// Receipt templates, generators and test prints are never accepted.
+const FAKE_SIGNS = [
+  [/\b(sample|specimen|demo|dummy|mock[\s-]?up|template|watermark|lorem\s+ipsum)\b/i, "it is marked as a sample, demo or template"],
+  // Fine print such as "void if altered" or "not valid as official receipt" is normal and not matched.
+  [/\b(fake|counterfeit|invalid\s+receipt|for\s+(training|testing|display)\s+(purposes\s+)?only|cancelled\s+receipt)\b|^\s*void\s*$/im, "it is marked as fake, cancelled or void"],
+  [/\btest\s*(receipt|transaction|payment|mode|print)\b/i, "it is a test receipt"],
+  [/receipt\s*(maker|generator|template|builder)|invoice\s*(maker|generator|template)|fakereceipt|makereceipt|receiptfaker|express\s*expense|invoicesimple|canva/i, "it was made with a receipt generator"],
+];
+
+/** Why the receipt looks fake or like a demo, or [] when nothing was found. */
+const fakeSigns = (text) => FAKE_SIGNS.filter(([pattern]) => pattern.test(String(text || ""))).map(([, reason]) => reason);
+
+/** Is the payment made out to the school (STI West Negros University)? */
+const paidToSchool = (text) => /\bsti\b|west\s*negros|wnu\b|sti\s*college|s\.?t\.?i\.?\s*(education|wnu)/i.test(String(text || ""));
+
+/**
+ * The single payment mode the receipt shows. A remittance, bank or online
+ * receipt names its provider; "sti" is the school's own official receipt and
+ * applies only when no provider is named (every receipt mentions STI as payee).
+ */
+const detectChannel = (text) => {
+  const hints = CHANNEL_HINTS.filter(({ pattern }) => pattern.test(String(text || ""))).map(({ channel }) => channel);
+  const providers = hints.filter((channel) => channel !== "sti");
+  if (providers.length) return providers[0];
+  return hints.includes("sti") ? "sti" : null;
+};
 
 /** Payment modes the receipt text mentions (e.g. ["palawan"]). */
 const channelHints = (text) => CHANNEL_HINTS.filter(({ pattern }) => pattern.test(String(text || ""))).map(({ channel }) => channel);
@@ -266,6 +356,6 @@ module.exports = {
   similarity, canonical, referenceKey,
   moneyValues, parseAmounts, extractAmountDetails,
   amountToWords, wordsMatchRatio,
-  confirmAmount, confirmReference, confirmStudentId,
-  parseReferences, parseDates, channelHints,
+  confirmAmount, confirmReference, confirmStudentId, confirmName,
+  parseReferences, parseDates, parseSchoolTerm, channelHints, detectChannel, fakeSigns, paidToSchool,
 };

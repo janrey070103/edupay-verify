@@ -2,13 +2,10 @@ const express =
   require("express");
 
 const {
+  readReceipt,
   createPayment,
   getPayments,
   getPaymentSummary,
-  approvePayment,
-  rejectPayment,
-  createDirectPayment,
-  getStudentPaymentOverview,
 } = require(
   "../controllers/paymentController"
 );
@@ -33,6 +30,9 @@ const studentOnly = (req, res, next) => req.user.role === "student"
 const router =
   express.Router();
 
+// Read a receipt first (shows the amount and reference found), then submit it.
+router.post("/read", protect, studentOnly, upload.single("receipt"), readReceipt);
+
 router.post(
 "/",
 protect,
@@ -53,37 +53,7 @@ router.get(
   getPayments
 );
 
-// Cashier: one student's balance, cleared terms and recent payments.
-router.get("/student/:studentId/overview", protect, cashierOnly, getStudentPaymentOverview);
 
-router.post(
-  "/direct-payment",
-  protect,
-  cashierOnly,
-  createDirectPayment
-);
-
-router.put(
-"/approve/:id",
-
-protect,
-
-cashierOnly,
-
-approvePayment
-
-);
-
-router.put(
-"/reject/:id",
-
-protect,
-
-cashierOnly,
-
-rejectPayment
-
-);
 
 module.exports =
   router;

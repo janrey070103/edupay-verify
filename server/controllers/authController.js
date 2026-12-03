@@ -2,111 +2,25 @@
 const User = require("../Models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const { readNameParts, nameProblem, fullName, validStudentId, studentEmail } = require("../utils/personName");
-const { courseProblem } = require("../utils/courseRules");
-const { findCourse } = require("../services/catalogService");
-const { currentSchoolYear } = require("../config/schoolYear");
 
-// Register (public sign-up — always creates student accounts only)
-const register = async (req, res) => {
-  try {
-    // The school year is always the current one (real time), whatever was sent.
-    req.body.schoolYear = currentSchoolYear();
-    const {
-      password,
-      course,
-      yearLevel,
-      semester,
-      schoolYear,
-    } = req.body;
-    const studentId = String(req.body.studentId ?? "").trim();
-    const nameParts = readNameParts(req.body);
-    const nameError = nameProblem(nameParts);
-    if (nameError) return res.status(400).json({ message: nameError });
-    if (!validStudentId(studentId)) {
-      return res.status(400).json({ message: "Enter the Student ID in the format 12-3456-789." });
-    }
-    // The institutional email is built from the last name, extension and ID.
-    const email = studentEmail({ ...nameParts, studentId });
+// Accounts are created by the Super Admin (User Management); there is no public sign-up.
 
-    // Validate required fields
-    if (!studentId || !email || !password || !course ||
-        !Number.isInteger(Number(yearLevel)) || Number(yearLevel) < 1 || Number(yearLevel) > 4 ||
-        !["1st Semester", "2nd Semester"].includes(semester) ||
-        !/^\d{4}-\d{4}$/.test(String(schoolYear || "")) ||
-        Number(String(schoolYear).slice(5)) !== Number(String(schoolYear).slice(0, 4)) + 1) {
-      return res.status(400).json({
-        message: "Complete the required account and academic information.",
-      });
-    }
+const FIRST_PASSWORD = "first-password";
 
-    // Check for existing user by email or studentId
-    const existingUser = await User.findOne({
-      $or: [{ email }, { studentId }],
-    });
-
-    if (existingUser) {
-      if (existingUser.email === email) {
-        return res.status(400).json({ message: "Email already registered." });
-      }
-      return res.status(400).json({ message: "Student ID already registered." });
-    }
-
-    const courseError = await courseProblem(course);
-    if (courseError) return res.status(400).json({ message: courseError });
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    // Force role to "student" — other roles are created by super_admin only
-    // Student accounts start as "pending" and require admin verification
-    const user = await User.create({
-      studentId,
-      ...nameParts,
-      middleName: nameParts.middleName || undefined,
-      nameExtension: nameParts.nameExtension || undefined,
-      name: fullName(nameParts),
-      email,
-      password: hashedPassword,
-      role: "student",
-      course,
-      yearLevel: Number(yearLevel),
-      semester,
-      schoolYear,
-      verificationStatus: "pending",
-    });
-
-    // The department's Admins act on it; the Super Admin is informed only.
-    const Notification = require("../Models/Notification");
-    const courseInfo = await findCourse(user.course);
-    const admins = !courseInfo ? [] : await User.find({ role: "admin", isActive: { $ne: false }, department: courseInfo.department })
-      .select("_id");
-    const base = { studentId: user.studentId, studentName: user.name, title: "New Student Registration" };
-    await Notification.insertMany([
-      { ...base, recipientRole: "super_admin",
-        message: `${user.studentId} - ${user.name} (${user.course}) registered and is waiting for ${courseInfo?.department || "department"} Admin verification.` },
-      ...admins.map((admin) => ({ ...base, recipientRole: "admin", recipientUserId: admin._id,
-        message: `${user.studentId} - ${user.name} (${user.course}) registered and is pending your verification.` })),
-    ]);
-
-    // Do NOT issue a JWT — account must be verified by admin first
-    res.status(201).json({
-      message:
-        "Registration successful! Your account is pending admin verification. You will be notified once approved.",
-      user: {
-        id: user._id,
-        studentId: user.studentId,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        verificationStatus: user.verificationStatus,
-      },
-    });
-  } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
-  }
+/** A new password: at least 8 characters with a letter and a number. */
+const passwordProblem = (value) => {
+  const text = String(value ?? "");
+  if (text.length < 8) return "Your new password must be at least 8 characters.";
+  if (!/[a-z]/i.test(text) || !/[0-9]/.test(text)) return "Your new password must have at least one letter and one number.";
+  return null;
 };
+
+/** A signed-in session: token (7 days) and the account details the app keeps. */
+const session = (user) => ({
+  token: jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: "7d" }),
+  role: user.role,
+  user: { id: user._id, studentId: user.studentId, name: user.name, email: user.email, role: user.role },
+});
 
 // Login
 const login = async (req, res) => {
@@ -161,32 +75,49 @@ const login = async (req, res) => {
       }
     }
 
-    const token = jwt.sign(
-      {
-        id: user._id,
-        role: user.role,
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: "7d",
-      }
-    );
+    // Still on the default password: no session yet, only a short-lived pass
+    // to choose a new password.
+    if (user.mustChangePassword) {
+      const changeToken = jwt.sign({ id: user._id, purpose: FIRST_PASSWORD }, process.env.JWT_SECRET, { expiresIn: "15m" });
+      return res.status(200).json({ mustChangePassword: true, changeToken, user: { name: user.name, email: user.email } });
+    }
 
-    res.status(200).json({
-      token,
-      role: user.role,
-      user: {
-        id: user._id,
-        studentId: user.studentId,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-      },
-    });
+    return res.status(200).json(session(user));
   } catch (error) {
     res.status(500).json({
       message: error.message,
     });
+  }
+};
+
+/**
+ * POST /api/auth/first-password { changeToken, newPassword }
+ * An imported student replaces the default password, then is signed in.
+ */
+const setFirstPassword = async (req, res) => {
+  try {
+    const { changeToken, newPassword } = req.body;
+    let decoded;
+    try {
+      decoded = jwt.verify(String(changeToken || ""), process.env.JWT_SECRET);
+    } catch {
+      return res.status(401).json({ message: "This step has expired. Sign in again with your default password." });
+    }
+    if (decoded.purpose !== FIRST_PASSWORD) return res.status(401).json({ message: "Sign in again with your default password." });
+    const problem = passwordProblem(newPassword);
+    if (problem) return res.status(400).json({ message: problem });
+    const user = await User.findById(decoded.id);
+    if (!user || user.isActive === false) return res.status(401).json({ message: "Account is not active." });
+    if (!user.mustChangePassword) return res.status(409).json({ message: "Your password was already changed. Sign in with your new password." });
+    if (await bcrypt.compare(newPassword, user.password)) {
+      return res.status(400).json({ message: "Choose a password different from your default password." });
+    }
+    user.password = await bcrypt.hash(newPassword, 10);
+    user.mustChangePassword = false;
+    await user.save();
+    return res.json(session(user));
+  } catch (error) {
+    return res.status(500).json({ message: "Could not change the password." });
   }
 };
 
@@ -217,7 +148,8 @@ const changeMyPassword = async (req, res) => {
 };
 
 module.exports = {
-  register,
   login,
   changeMyPassword,
+  setFirstPassword,
+  passwordProblem,
 };

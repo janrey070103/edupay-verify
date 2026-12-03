@@ -1,10 +1,17 @@
+// Receipt uploads: strict automatic approve / reject (no manual review, no
+// cashier-recorded payments).
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
 const User = require("../Models/User");
 const Ledger = require("../Models/Ledger");
 const Payment = require("../Models/Payments");
+const ExamPermit = require("../Models/ExamPermit");
+const Notification = require("../Models/Notification");
+const prep = require("../services/ocr/imagePrep");
+const engine = require("../services/ocr/ocrEngine");
 const { searchStudents } = require("../controllers/userManagementController");
-const { getStudentPaymentOverview } = require("../controllers/paymentController");
+const { createPayment } = require("../controllers/paymentController");
 
 const response = () => ({ statusCode: 200, body: null,
   status(code) { this.statusCode = code; return this; },
@@ -28,203 +35,125 @@ test("student search needs 2 characters and treats typed text literally", async 
   } finally { User.find = original; }
 });
 
-test("the cashier overview shows balance, cleared terms and pending receipts", async () => {
-  const originals = { findOne: User.findOne, ledger: Ledger.findOne, count: Payment.countDocuments, find: Payment.find };
-  User.findOne = () => ({ select: () => ({ lean: async () => ({ studentId: "S1", isActive: true, verificationStatus: "verified" }) }) });
-  Ledger.findOne = () => ({ lean: async () => ({ totalTuition: 20000, paidAmount: 5000, remainingBalance: 15000,
-    fullyPaid: false, prelim: true, midterm: false, preFinal: false, final: false }) });
-  Payment.countDocuments = async () => 1;
-  Payment.find = () => ({ sort: () => ({ limit: () => ({ select: () => ({ lean: async () => [] }) }) }) });
-  try {
-    const res = response();
-    await getStudentPaymentOverview({ params: { studentId: "S1" } }, res);
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.body.canPay, true);
-    assert.equal(res.body.ledger.remainingBalance, 15000);
-    assert.deepEqual(res.body.ledger.terms, { Prelim: true, Midterm: false, PreFinal: false, Final: false });
-    assert.equal(res.body.pendingReceipts, 1);
+/**
+ * Runs one upload with stubbed models and OCR. `receipt` is the text the OCR
+ * "reads"; `ledger` the student's ledger (null = nothing paid yet).
+ */
+const upload = async (t, { receipt, ledger = null, body = {}, earlier = [], exif = null, now = "2026-11-15T02:00:00Z" }) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(now) });
+  const saved = { findById: User.findById, ledger: Ledger.findOne, find: Payment.find, exists: Payment.exists, create: Payment.create,
+    fou: Payment.findOneAndUpdate, permit: ExamPermit.findOneAndUpdate, notify: Notification.create, session: mongoose.startSession,
+    download: prep.downloadImage, standard: prep.standardImage, ink: prep.inkIsolatedImage, edited: prep.editedWith, recognize: engine.recognize };
+  t.after(() => { User.findById = saved.findById; Ledger.findOne = saved.ledger; Payment.find = saved.find; Payment.exists = saved.exists;
+    Payment.create = saved.create; Payment.findOneAndUpdate = saved.fou; ExamPermit.findOneAndUpdate = saved.permit;
+    Notification.create = saved.notify; mongoose.startSession = saved.session; prep.downloadImage = saved.download;
+    prep.standardImage = saved.standard; prep.inkIsolatedImage = saved.ink; prep.editedWith = saved.edited; engine.recognize = saved.recognize; });
 
-    User.findOne = () => ({ select: () => ({ lean: async () => ({ studentId: "S2", isActive: false, verificationStatus: "verified" }) }) });
-    const archived = response();
-    await getStudentPaymentOverview({ params: { studentId: "S2" } }, archived);
-    assert.equal(archived.body.canPay, false);
-  } finally {
-    User.findOne = originals.findOne; Ledger.findOne = originals.ledger;
-    Payment.countDocuments = originals.count; Payment.find = originals.find;
-  }
-});
-
-test("receipt uploads must say how the student paid (Palawan, online or bank)", async () => {
-  const { createPayment } = require("../controllers/paymentController");
-  const original = User.findById;
-  User.findById = async () => ({ role: "student", studentId: "S1", name: "Student" });
-  try {
-    const base = { user: { id: "u1" }, file: { path: "https://example.invalid/receipt.jpg" },
-      body: { examCoverage: "Prelim", paymentDescription: "Tuition - Prelim" } };
-    const missing = response();
-    await createPayment(base, missing);
-    assert.equal(missing.statusCode, 400);
-    assert.match(missing.body.message, /how you paid/);
-    const unknown = response();
-    await createPayment({ ...base, body: { ...base.body, paymentChannel: "cash" } }, unknown);
-    assert.equal(unknown.statusCode, 400);
-  } finally { User.findById = original; }
-});
-
-test("receipt uploads need the amount sent and the reference number; duplicates are flagged, not blocked", async () => {
-  const { createPayment } = require("../controllers/paymentController");
-  const analyzer = require("../services/ocr/receiptAnalyzer");
-  const Notification = require("../Models/Notification");
-  const originals = { findById: User.findById, find: Payment.find, create: Payment.create, notify: Notification.create, analyze: analyzer.analyzeReceipt, ledger: Ledger.findOne };
-  User.findById = async () => ({ role: "student", studentId: "22-0989-552", name: "Student", schoolYear: "2026-2027" });
-  Ledger.findOne = () => ({ lean: async () => null }); // no payments yet
-  const base = { user: { id: "u1" }, file: { path: "https://example.invalid/r.jpg" },
-    body: { examCoverage: "Prelim", paymentDescription: "Tuition - Prelim", paymentChannel: "palawan" } };
-  try {
-    const noAmount = response();
-    await createPayment({ ...base, body: { ...base.body, referenceNumber: "ABM-20-72278-VPN" } }, noAmount);
-    assert.equal(noAmount.statusCode, 400);
-    assert.match(noAmount.body.message, /amount you sent/);
-    const noRef = response();
-    await createPayment({ ...base, body: { ...base.body, claimedAmount: "8927" } }, noRef);
-    assert.equal(noRef.statusCode, 400);
-    assert.match(noRef.body.message, /reference/);
-
-    // The controller holds its own reference to analyzeReceipt, so stub the
-    // OCR engine underneath it instead (no network or Tesseract in tests).
-    const prep = require("../services/ocr/imagePrep");
-    const engine = require("../services/ocr/ocrEngine");
-    const prepOriginals = { download: prep.downloadImage, standard: prep.standardImage, ink: prep.inkIsolatedImage, recognize: engine.recognize };
-    prep.downloadImage = async () => Buffer.from("x");
-    prep.standardImage = async (b) => b;
-    prep.inkIsolatedImage = async (b) => b;
-    engine.recognize = async () => ({ text: "PALAWAN EXPRESS\nAMOUNT 8,927.00\nABM-20-72278-VPN\n220989552 VPN STI", confidence: 80 });
-    let created;
-    Payment.find = () => ({ select: () => ({ sort: () => ({ limit: () => ({ lean: async () => [{ studentId: "19-1111-222", createdAt: new Date("2026-10-01"), status: "Approved" }] }) }) }) });
-    Payment.create = async (doc) => { created = doc; return { _id: "p1", ...doc }; };
-    Notification.create = async () => ({});
-    try {
-      const ok = response();
-      await createPayment({ ...base, body: { ...base.body, claimedAmount: "8927", referenceNumber: " abm-20-72278-vpn " } }, ok);
-      assert.equal(ok.statusCode, 201, JSON.stringify(ok.body));
-      assert.equal(created.claimedAmount, 8927);
-      assert.equal(created.referenceKey, "ABM2072278VPN");
-      assert.equal(created.amount, 8927, "pre-filled for the cashier");
-      assert.ok(created.ocr.flags.some((f) => f.code === "duplicate_reference"), "used by another student -> flagged");
-      assert.equal(created.ocr.text, undefined, "full receipt text is never stored");
-    } finally {
-      prep.downloadImage = prepOriginals.download; prep.standardImage = prepOriginals.standard;
-      prep.inkIsolatedImage = prepOriginals.ink; engine.recognize = prepOriginals.recognize;
-    }
-  } finally {
-    User.findById = originals.findById; Payment.find = originals.find; Payment.create = originals.create;
-    Notification.create = originals.notify; analyzer.analyzeReceipt = originals.analyze; Ledger.findOne = originals.ledger;
-  }
-});
-
-test("full tuition payment: needs a balance, one at a time, short amounts flagged, full approval clears all terms", async () => {
-  const mongoose = require("mongoose");
-  const { createPayment, approvePayment } = require("../controllers/paymentController");
-  const Ledger = require("../Models/Ledger");
-  const ExamPermit = require("../Models/ExamPermit");
-  const Notification = require("../Models/Notification");
-  const prep = require("../services/ocr/imagePrep");
-  const engine = require("../services/ocr/ocrEngine");
-  const saved = { findById: User.findById, userOne: User.findOne, ledgerOne: Ledger.findOne, exists: Payment.exists, find: Payment.find,
-    create: Payment.create, fou: Payment.findOneAndUpdate, permit: ExamPermit.findOneAndUpdate, notify: Notification.create,
-    session: mongoose.startSession, download: prep.downloadImage, standard: prep.standardImage, ink: prep.inkIsolatedImage, recognize: engine.recognize };
-  User.findById = async () => ({ role: "student", studentId: "S1", name: "Student", schoolYear: "2026-2027" });
+  User.findById = async () => ({ role: "student", studentId: "12-3456-789", name: "Juan Santos Dela Cruz",
+    firstName: "Juan", lastName: "Dela Cruz", schoolYear: "2026-2027",
+    // Own tuition (as for an Irregular student) keeps these amounts simple: PHP 20,000, no down payment.
+    tuition: { total: 20000, downPayment: 0 } });
+  const live = { studentId: "12-3456-789", totalTuition: 20000, paidAmount: 0, remainingBalance: 20000, fullyPaid: false,
+    prelim: false, midterm: false, preFinal: false, final: false, ...(ledger || {}), save: async () => {} };
+  Ledger.findOne = () => ({ lean: async () => ledger, session: async () => live });
   prep.downloadImage = async () => Buffer.from("x"); prep.standardImage = async (b) => b; prep.inkIsolatedImage = async (b) => b;
-  engine.recognize = async () => ({ text: "PALAWAN EXPRESS AMOUNT 15,000.00 REF ABM-1", confidence: 80 });
-  Payment.find = () => ({ select: () => ({ sort: () => ({ limit: () => ({ lean: async () => [] }) }) }) });
-  Notification.create = async () => ({});
-  const body = { paymentType: "Full Tuition", paymentDescription: "Full Tuition Payment", paymentChannel: "palawan",
-    claimedAmount: "15000", referenceNumber: "ABM-1" };
-  const req = { user: { id: "u1" }, file: { path: "https://example.invalid/r.jpg" }, body };
-  try {
-    // Already fully paid -> refused.
-    Ledger.findOne = () => ({ lean: async () => ({ remainingBalance: 0, fullyPaid: true }) });
-    let res = response(); await createPayment(req, res);
-    assert.equal(res.statusCode, 409); assert.match(res.body.message, /already fully paid/);
+  prep.editedWith = async () => exif;
+  engine.recognize = async () => ({ text: receipt, confidence: 85 });
+  Payment.find = () => ({ select: () => ({ sort: () => ({ limit: () => ({ lean: async () => earlier }) }) }) });
+  Payment.exists = async () => null;
+  let created;
+  Payment.create = async (doc) => { created = doc; return { _id: "64b0000000000000000000a1", ...doc }; };
+  Payment.findOneAndUpdate = async (_filter, update) => ({ ...created, ...update.$set });
+  mongoose.startSession = async () => ({ withTransaction: async (fn) => fn(), endSession: async () => {} });
+  const permits = []; ExamPermit.findOneAndUpdate = async (filter) => { permits.push(filter.examType); return {}; };
+  const notices = []; Notification.create = async (docs) => { notices.push(...[].concat(docs)); return docs; };
 
-    // A full tuition receipt already waiting -> refused.
-    Ledger.findOne = () => ({ lean: async () => ({ remainingBalance: 20000, fullyPaid: false }) });
-    Payment.exists = async () => true;
-    res = response(); await createPayment(req, res);
-    assert.equal(res.statusCode, 409); assert.match(res.body.message, /waiting for cashier review/);
+  const res = response();
+  await createPayment({ user: { id: "u1" }, file: { path: "https://example.invalid/r.jpg" },
+    body: { examCoverage: "Prelim", paymentDescription: "Tuition - Prelim", referenceNumber: "ABM-20-11111-VPN", ...body } }, res);
+  return { res, created: () => created, live, permits, notices };
+};
 
-    // Short of the 20,000 balance -> accepted but flagged for the cashier.
-    Payment.exists = async () => null;
-    let created; Payment.create = async (doc) => { created = doc; return { _id: "p1", ...doc }; };
-    res = response(); await createPayment(req, res);
-    assert.equal(res.statusCode, 201, JSON.stringify(res.body));
-    assert.equal(created.paymentType, "Full Tuition");
-    assert.equal(created.examCoverage, undefined);
-    assert.equal(created.paymentDescription, "Full Tuition Payment");
-    assert.ok(created.ocr.flags.some((f) => f.code === "full_tuition_amount" && /less than the remaining balance/.test(f.message)));
+const GENUINE = "PALAWAN EXPRESS PERA PADALA\nSEND MONEY FORM\nSENDER: DELA CRUZ, JUAN\nRECEIVER: STI WEST NEGROS UNIVERSITY\n"
+  + "AMOUNT 5,000.00\nTRANSACTION CODE ABM-20-11111-VPN\nDATE: NOV 14, 2026";
 
-    // Approving the whole balance clears every term and readies four permits.
-    const ledger = { studentId: "S1", totalTuition: 20000, paidAmount: 0, remainingBalance: 20000, fullyPaid: false,
-      prelim: false, midterm: false, preFinal: false, final: false, save: async () => {} };
-    const permits = [];
-    mongoose.startSession = async () => ({ withTransaction: async (fn) => fn(), endSession: async () => {} });
-    Payment.findOneAndUpdate = async () => ({ _id: "p1", studentId: "S1", studentName: "Student", amount: 20000,
-      paymentType: "Full Tuition", paymentDescription: "Full Tuition Payment" });
-    User.findOne = () => ({ session: async () => ({ isActive: true, verificationStatus: "verified" }) });
-    Ledger.findOne = () => ({ session: async () => ledger });
-    ExamPermit.findOneAndUpdate = async (filter) => { permits.push(filter.examType); return {}; };
-    Notification.create = async () => [{}];
-    res = response(); await approvePayment({ params: { id: "p1" }, body: { amount: 20000 }, user: { id: "c1" } }, res);
-    assert.equal(res.statusCode, 200);
-    assert.equal(ledger.fullyPaid, true);
-    assert.deepEqual([ledger.prelim, ledger.midterm, ledger.preFinal, ledger.final], [true, true, true, true]);
-    assert.deepEqual(permits.sort(), ["Final", "Midterm", "PreFinal", "Prelim"]);
-  } finally {
-    User.findById = saved.findById; User.findOne = saved.userOne; Ledger.findOne = saved.ledgerOne; Payment.exists = saved.exists;
-    Payment.find = saved.find; Payment.create = saved.create; Payment.findOneAndUpdate = saved.fou;
-    ExamPermit.findOneAndUpdate = saved.permit; Notification.create = saved.notify; mongoose.startSession = saved.session;
-    prep.downloadImage = saved.download; prep.standardImage = saved.standard; prep.inkIsolatedImage = saved.ink; engine.recognize = saved.recognize;
-  }
+test("a genuine receipt (name, reference, tuition due, paid to STI, dated) is approved automatically, and the mode is read from it", async (t) => {
+  const { res, created, live, permits, notices } = await upload(t, { receipt: GENUINE });
+  assert.equal(res.statusCode, 201, JSON.stringify(res.body));
+  assert.equal(res.body.status, "Approved", JSON.stringify(created().autoDecision));
+  assert.equal(res.body.amountStatus, "Confirmed automatically");
+  assert.equal(created().paymentChannel, "palawan", "detected, not chosen by the student");
+  assert.equal(live.paidAmount, 5000);
+  assert.equal(live.prelim, true);
+  assert.deepEqual(permits, ["Prelim"]);
+  assert.ok(notices.some((n) => n.title === "Payment Approved" && /approved automatically/.test(n.message)));
+  assert.ok(!notices.some((n) => n.recipientRole === "cashier"), "no cashier review");
 });
 
-test("a fully paid student cannot upload another receipt, and a cleared term cannot be paid again", async () => {
-  const { createPayment } = require("../controllers/paymentController");
-  const originals = { findById: User.findById, ledger: Ledger.findOne };
-  User.findById = async () => ({ role: "student", studentId: "S1", name: "Student" });
-  const body = { examCoverage: "Prelim", paymentDescription: "Tuition - Prelim", paymentChannel: "palawan", claimedAmount: "5000", referenceNumber: "ABC12345" };
-  const req = (extra = {}) => ({ user: { id: "u1" }, file: { path: "https://example.invalid/r.jpg" }, body: { ...body, ...extra } });
-  try {
-    Ledger.findOne = () => ({ lean: async () => ({ fullyPaid: true, remainingBalance: 0, prelim: true, midterm: true, preFinal: true, final: true }) });
-    const paid = response();
-    await createPayment(req(), paid);
-    assert.equal(paid.statusCode, 409);
-    assert.match(paid.body.message, /already fully paid/);
-    const fullTuition = response();
-    await createPayment(req({ paymentType: "Full Tuition", paymentDescription: "Full Tuition Payment", examCoverage: "" }), fullTuition);
-    assert.equal(fullTuition.statusCode, 409);
-
-    Ledger.findOne = () => ({ lean: async () => ({ fullyPaid: false, remainingBalance: 15000, prelim: true }) });
-    const cleared = response();
-    await createPayment(req(), cleared);
-    assert.equal(cleared.statusCode, 409);
-    assert.match(cleared.body.message, /already cleared for Prelim/);
-  } finally { User.findById = originals.findById; Ledger.findOne = originals.ledger; }
+test("anything that does not fully match is rejected, never left for review", async (t) => {
+  const { res, created } = await upload(t, { receipt: GENUINE.replace("DELA CRUZ, JUAN", "SANTOS, MARIA") });
+  assert.equal(res.body.status, "Rejected");
+  assert.match(res.body.remarks, /Your name was not found/);
+  assert.equal(created().autoDecision.decision, "reject");
 });
 
-test("the cashier overview cannot record a payment for a fully paid student", async () => {
-  const originals = { findOne: User.findOne, ledger: Ledger.findOne, count: Payment.countDocuments, find: Payment.find };
-  User.findOne = () => ({ select: () => ({ lean: async () => ({ studentId: "S1", isActive: true, verificationStatus: "verified" }) }) });
-  Ledger.findOne = () => ({ lean: async () => ({ totalTuition: 20000, paidAmount: 20000, remainingBalance: 0, fullyPaid: true,
-    prelim: true, midterm: true, preFinal: true, final: true }) });
-  Payment.countDocuments = async () => 0;
-  Payment.find = () => ({ sort: () => ({ limit: () => ({ select: () => ({ lean: async () => [] }) }) }) });
-  try {
-    const res = response();
-    await getStudentPaymentOverview({ params: { studentId: "S1" } }, res);
-    assert.equal(res.body.canPay, false);
-    assert.equal(res.body.ledger.fullyPaid, true);
-  } finally {
-    User.findOne = originals.findOne; Ledger.findOne = originals.ledger;
-    Payment.countDocuments = originals.count; Payment.find = originals.find;
-  }
+test("sample and demo receipts are rejected", async (t) => {
+  const { res } = await upload(t, { receipt: `SAMPLE RECEIPT\n${GENUINE}` });
+  assert.equal(res.body.status, "Rejected");
+  assert.match(res.body.remarks, /not genuine/);
+});
+
+test("an image edited in a design app is rejected", async (t) => {
+  const { res } = await upload(t, { receipt: GENUINE, exif: "Canva" });
+  assert.equal(res.body.status, "Rejected");
+  assert.match(res.body.remarks, /edited with Canva/);
+});
+
+test("a receipt with no recognised payment mode or not paid to STI is rejected", async (t) => {
+  const { res } = await upload(t, { receipt: "SARI-SARI STORE\nJUAN DELA CRUZ\nAMOUNT 5,000.00\nREF ABM-20-11111-VPN\nNOV 14, 2026" });
+  assert.equal(res.body.status, "Rejected");
+  assert.match(res.body.remarks, /payment mode could not be recognised/);
+  assert.match(res.body.remarks, /made to STI West Negros University/);
+});
+
+test("a reference already used on another payment is rejected", async (t) => {
+  const { res } = await upload(t, { receipt: GENUINE,
+    earlier: [{ studentId: "19-1111-222", createdAt: new Date("2026-10-01"), status: "Approved" }] });
+  assert.equal(res.body.status, "Rejected");
+  assert.match(res.body.remarks, /already used by another student/);
+});
+
+test("full tuition: the remaining balance is due; a smaller receipt is rejected", async (t) => {
+  const { res, created } = await upload(t, { receipt: GENUINE.replace("5,000.00", "15,000.00"),
+    body: { paymentType: "Full Tuition", paymentDescription: "Full Tuition Payment", examCoverage: "" } });
+  assert.equal(created().autoDecision.amountDue, 20000, "full tuition = the remaining balance");
+  assert.equal(res.body.status, "Rejected");
+  assert.match(res.body.remarks, /less than the tuition due/);
+});
+
+test("a fully paid student cannot upload another receipt", async (t) => {
+  const { res } = await upload(t, { receipt: GENUINE, ledger: { fullyPaid: true, remainingBalance: 0, prelim: true, midterm: true, preFinal: true, final: true } });
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.message, /already fully paid/);
+});
+
+test("a term already cleared cannot be paid again", async (t) => {
+  const { res } = await upload(t, { receipt: GENUINE, ledger: { fullyPaid: false, remainingBalance: 15000, paidAmount: 5000, prelim: true } });
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.message, /already cleared for Prelim/);
+});
+
+test("the reference and amount are read from the receipt; a receipt without a reference is rejected", async (t) => {
+  const { res } = await upload(t, { receipt: GENUINE.replace("TRANSACTION CODE ABM-20-11111-VPN", "") });
+  assert.equal(res.body.status, "Rejected");
+  assert.match(res.body.remarks, /No reference or transaction number/);
+});
+
+test("paying more than the term due is approved for the full amount; the extra carries to the next term", async (t) => {
+  const { res, created, live, permits } = await upload(t, { receipt: GENUINE.replace("5,000.00", "11,000.00") });
+  assert.equal(res.body.status, "Approved", JSON.stringify(created().autoDecision));
+  assert.equal(created().referenceNumber, "ABM-20-11111-VPN", "read from the receipt");
+  assert.equal(live.paidAmount, 11000);
+  assert.deepEqual([live.prelim, live.midterm, live.preFinal], [true, true, false], "11,000 covers Prelim and Midterm");
+  assert.deepEqual(permits, ["Prelim", "Midterm"]);
 });

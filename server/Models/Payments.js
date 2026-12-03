@@ -24,7 +24,7 @@ const paymentSchema = new mongoose.Schema(
     amount: Number,
     amountStatus: {
       type: String,
-      enum: ["Detected", "Needs Review", "Confirmed by Cashier"],
+      enum: ["Detected", "Needs Review", "Confirmed by Cashier", "Confirmed automatically"],
       default: "Needs Review",
     },
 
@@ -97,6 +97,14 @@ const paymentSchema = new mongoose.Schema(
     approvedBy: {
       type: String,
       required: false,
+    },
+
+    // Automatic decision on an uploaded receipt (name, reference, tuition due).
+    autoDecision: {
+      decision: { type: String, enum: ["approve", "reject", "review"] },
+      reasons: [String],
+      amountDue: Number,
+      decidedAt: Date,
     },
 
     approvedAt: {

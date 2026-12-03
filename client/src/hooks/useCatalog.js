@@ -17,7 +17,7 @@ const load = (force = false) => {
   return pending;
 };
 
-/** { departments, courses (all, including retired), activeCourses, loading, reload } */
+/** { departments, courses (all, including inactive), activeCourses, loading, reload } */
 export default function useCatalog() {
   const [data, setData] = useState(cached);
 

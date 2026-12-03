@@ -1,9 +1,9 @@
 const express = require("express");
 
 const {
-  register,
   login,
   changeMyPassword,
+  setFirstPassword,
 } = require("../controllers/authController");
 
 const router = express.Router();
@@ -18,8 +18,9 @@ router.get("/test", (req, res) => {
   res.send("Auth Routes Working");
 });
 
-router.post("/register", register);
 router.post("/login", login);
+// First sign-in of an imported student: replace the default password.
+router.post("/first-password", setFirstPassword);
 router.patch("/me/password", protect, changeMyPassword);
 
 module.exports = router;

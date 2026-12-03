@@ -55,7 +55,7 @@ const withExamStubs = async (t, regularDays, run) => {
 };
 const admin = { id: "64b0000000000000000000a1", role: "admin", department: "ICT" };
 // Exams now always have a year, a capacity and at least one section with a proctor.
-const SECTION_FIELDS = { courseYear: 1, capacity: 40, sections: [{ letter: "A", room: "Room 201", proctorId: "64b0000000000000000000c1" }] };
+const SECTION_FIELDS = { courseYear: 1, startTime: "09:00", sections: [{ letter: "A", room: "Room 201", proctorId: "64b0000000000000000000c1" }] };
 User.find = () => ({ select: () => ({ lean: async () => [{ _id: "64b0000000000000000000c1", name: "Teacher One", email: "t1@x" }] }) });
 const realUserFindById = User.findById;
 User.findById = (id) => (id === "64b0000000000000000000c1" ? { select: () => ({ lean: async () => null }) } : realUserFindById.call(User, id));
@@ -63,7 +63,7 @@ User.findById = (id) => (id === "64b0000000000000000000c1" ? { select: () => ({ 
 const body = (overrides) => ({ examDate: manila("2026-11-20").toISOString(), examType: "PreFinal", subject: "Networks",
   subjectCode: "IT301", course: "BSIT", schedule: "8-10", ...SECTION_FIELDS, ...overrides });
 
-test("create: a regular exam outside the period and an early special exam are refused", async (t) => {
+test("create: an exam outside the 4-day period is refused; every exam is regular", async (t) => {
   await withExamStubs(t, ["2026-11-20"], async ({ queries, created }) => {
     const outside = response();
     await createExam({ user: admin, body: body({ examDate: manila("2026-11-25").toISOString() }) }, outside);
@@ -74,26 +74,22 @@ test("create: a regular exam outside the period and an early special exam are re
     assert.deepEqual(queries[0].examKind, { $ne: "Special" });
     assert.deepEqual(queries[0].status, { $ne: "Cancelled" });
 
-    const earlySpecial = response();
-    await createExam({ user: admin, body: body({ examDate: manila("2026-11-22").toISOString(), examKind: "Special" }) }, earlySpecial);
-    assert.equal(earlySpecial.statusCode, 400);
-    assert.match(earlySpecial.body.message, /Pick Nov 24 or later/);
-
-    const special = response();
-    await createExam({ user: admin, body: body({ examDate: manila("2026-11-24").toISOString(), examKind: "Special" }) }, special);
-    assert.equal(special.statusCode, 201);
-    assert.equal(created().examKind, "Special");
+    // Asking for a special (make-up) exam is ignored: it is saved as a regular exam.
+    const inside = response();
+    await createExam({ user: admin, body: body({ examDate: manila("2026-11-22").toISOString(), examKind: "Special" }) }, inside);
+    assert.equal(inside.statusCode, 201, JSON.stringify(inside.body));
+    assert.equal(created().examKind, "Regular");
   });
 });
 
-test("update: turning an exam inside the period into a Special exam is refused", async (t) => {
+test("update: an exam cannot be turned into a special exam", async (t) => {
   await withExamStubs(t, ["2026-11-20"], async () => {
     const exam = { _id: "64b0000000000000000000e1", examDate: manila("2026-11-21"), examType: "PreFinal", examKind: "Regular",
       subjectCode: "IT301", course: "BSIT", save: async () => {} };
     Exam.findById = async () => exam;
     const res = response();
     await updateExam({ user: admin, params: { id: exam._id }, body: { examKind: "Special" } }, res);
-    assert.equal(res.statusCode, 400);
-    assert.match(res.body.message, /after the Pre-Finals exam period/);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(exam.examKind, "Regular");
   });
 });

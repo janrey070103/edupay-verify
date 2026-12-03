@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { getExamScheduleReport } from "../api/examApi";
+import { getExamRoster, getExamScheduleReport } from "../api/examApi";
+import { downloadRosterPdf } from "../utils/rosterPdf";
 import { useToast } from "../context/ToastContext";
 import DataTable from "../components/ui/DataTable";
-import { IconLoader, IconFile } from "../components/icons/Icons";
+import PdfButton from "../components/ui/PdfButton";
+import { downloadReportPdf } from "../utils/pdfReport";
+import { IconLoader } from "../components/icons/Icons";
 
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -75,6 +78,20 @@ const COLUMNS = [
   },
 ];
 
+// Students who take one section (or the whole exam), with its room and proctor.
+const printRoster = async (exam) => {
+  const roster = await getExamRoster(exam._id);
+  await downloadRosterPdf([roster], { onlySection: exam.sectionName, fileName: `roster-${exam.subjectCode}-${exam.sectionName || exam.course || "exam"}` });
+};
+
+const COLUMNS_WITH_ROSTER = [...COLUMNS, {
+  key: "roster",
+  header: "Students",
+  priority: "action",
+  cellClass: CELL,
+  render: (exam) => <PdfButton label="Print roster" className="px-3 text-xs" onExport={() => printRoster(exam)} />,
+}];
+
 const ExamScheduleReport = () => {
   const { showToast } = useToast();
 
@@ -105,10 +122,6 @@ const ExamScheduleReport = () => {
   useEffect(() => {
     fetchReport();
   }, [fetchReport]);
-
-  const handlePrint = () => {
-    window.print();
-  };
 
   const years = Array.from({ length: 5 }, (_, i) => currentDate.getFullYear() - 2 + i);
 
@@ -206,15 +219,32 @@ const ExamScheduleReport = () => {
               </select>
             </div>
 
-            <div className="flex items-end">
-              <button
-                onClick={handlePrint}
-                disabled={loading || Object.keys(exams).length === 0}
-                className="w-full flex items-center justify-center gap-2 rounded-lg bg-blue-600 text-white px-4 py-2.5 text-sm font-semibold hover:bg-blue-700 shadow-[0_4px_14px_rgba(37,99,235,0.39)] disabled:opacity-60 transition"
-              >
-                <IconFile className="h-4 w-4" />
-                Print
-              </button>
+            <div className="flex flex-col items-stretch justify-end gap-2">
+              <PdfButton className="w-full" label="All rosters (PDF)" onExport={async () => {
+                // Every exam shown, one page per section: its students, room and proctor.
+                const ids = [...new Set(Object.values(exams).flat().map((exam) => exam._id))];
+                const rosters = [];
+                for (const id of ids) rosters.push(await getExamRoster(id));
+                await downloadRosterPdf(rosters, { fileName: `exam-rosters-${selectedYear}-${String(selectedMonth).padStart(2, "0")}` });
+              }} />
+              <PdfButton className="w-full" label="Schedule (PDF)" onExport={async () => {
+                const rows = Object.entries(exams).flatMap(([day, list]) => sectionRows(list).map((exam) => ({ ...exam, day })));
+                await downloadReportPdf({
+                  title: `Exam Schedule: ${MONTHS[selectedMonth - 1]} ${selectedYear}`,
+                  fileName: `exam-schedule-${selectedYear}-${String(selectedMonth).padStart(2, "0")}`,
+                  details: [`Exam type: ${selectedExamType || "All types"}`],
+                  columns: [
+                    { header: "Date", value: (exam) => exam.day },
+                    { header: "Course Year & Section", value: courseLabel },
+                    { header: "Subject Code", value: (exam) => exam.subjectCode },
+                    { header: "Subject", value: (exam) => exam.subject },
+                    { header: "Schedule", value: (exam) => (exam.startTime && exam.endTime ? `${exam.startTime} - ${exam.endTime}` : exam.schedule) },
+                    { header: "Room", value: (exam) => exam.room },
+                    { header: "Proctor", value: (exam) => exam.proctorName || "Pending Assignment" },
+                  ],
+                  rows,
+                });
+              }} />
             </div>
           </div>
         </div>
@@ -238,7 +268,7 @@ const ExamScheduleReport = () => {
                 <div className="section-title mb-4 pt-2 text-base font-black text-gray-800 sm:px-2 sm:text-lg">{dateKey}</div>
 
                 <DataTable
-                  columns={COLUMNS}
+                  columns={COLUMNS_WITH_ROSTER}
                   rows={sectionRows(examsList)}
                   rowKey={(exam) => exam.rowKey}
                   className="shadow-none"

@@ -1,11 +1,12 @@
-// How a student paid before uploading the receipt (shown to the cashier).
-// Keys are stored; labels are what people see. Keep in sync with
+// How a payment was made, read from the receipt itself (the student does not
+// choose it). Keys are stored; labels are what people see. Keep in sync with
 // client/src/utils/paymentChannels.js.
 const PAYMENT_CHANNELS = {
+  sti: "STI West Negros University (official receipt)",
+  bank: "Bank transfer",
   palawan: "Palawan Express",
   mlhuillier: "M Lhuillier",
-  online: "Online (GCash / Maya / online banking)",
-  bank: "Bank deposit / transfer",
+  online: "Online payment (online receipt)",
 };
 
 const CHANNEL_KEYS_LIST = Object.keys(PAYMENT_CHANNELS);

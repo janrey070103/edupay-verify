@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getMyExamCalendar } from "../api/examApi";
 import { NAV_BADGES_EVENT } from "../utils/navBadges";
-import { dayKey, fmt, initialMonth, timeRange, yearLabel, TERM_LABELS } from "../utils/calendar";
+import { dayKey, examIsDone, fmt, initialMonth, timeRange, yearLabel, TERM_LABELS } from "../utils/calendar";
 import ExamCalendar, { StatusPill } from "../components/ExamCalendar";
 import Skeleton from "../components/ui/Skeleton";
 import { IconCheckCircle, IconClock, IconXCircle, IconCalendar } from "../components/icons/Icons";
@@ -39,10 +39,12 @@ export default function StudentMyExams() {
 
   const events = useMemo(() => data?.events || [], [data]);
   const shownMonth = month || initialMonth(events);
-  const monthKey = `${shownMonth.getFullYear()}-${String(shownMonth.getMonth() + 1).padStart(2, "0")}`;
-  const listed = selectedDay
-    ? events.filter((event) => dayKey(event.examDate) === selectedDay)
-    : events.filter((event) => dayKey(event.examDate).startsWith(monthKey));
+  // Without a chosen day: exams not yet over (soonest first), then finished
+  // ones (most recent first), which are crossed out but keep their status.
+  const bySchedule = (a, b) => new Date(a.examDate) - new Date(b.examDate) || String(a.startTime || "").localeCompare(String(b.startTime || ""));
+  const upcoming = events.filter((event) => event.status !== "cancelled" && !examIsDone(event)).sort(bySchedule);
+  const finished = events.filter((event) => examIsDone(event)).sort((a, b) => bySchedule(b, a));
+  const listed = selectedDay ? events.filter((event) => dayKey(event.examDate) === selectedDay) : [...upcoming, ...finished];
 
   if (!data && !error) return <div className="w-full"><Skeleton className="h-96 w-full rounded-xl" /></div>;
 
@@ -52,7 +54,7 @@ export default function StudentMyExams() {
         <h2 className="text-xl font-bold text-gray-800">My Exams</h2>
         {data?.student && (
           <p className="text-sm text-gray-500">
-            {data.student.course || "—"} · {yearLabel(data.student.yearLevel)} · {data.student.semester || "Semester not set"} {data.student.schoolYear || ""}
+            {data.student.course || "—"} · {yearLabel(data.student.yearLevel)}{data.student.section ? ` · Section ${data.student.section}` : ""} · {data.student.semester || "Semester not set"} {data.student.schoolYear || ""}
           </p>
         )}
       </div>
@@ -62,36 +64,54 @@ export default function StudentMyExams() {
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">
           <ExamCalendar events={events} statusMeta={STATUS} month={shownMonth} onMonthChange={setMonth}
-            selectedDay={selectedDay} onSelectDay={setSelectedDay} />
+            selectedDay={selectedDay} onSelectDay={setSelectedDay} isDone={examIsDone} />
         </div>
         <section className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm" aria-live="polite">
           <h3 className="mb-3 text-sm font-bold text-gray-800">
-            {selectedDay ? fmt(`${selectedDay}T04:00:00Z`, { dateStyle: "full" }) : `Exams in ${shownMonth.toLocaleDateString("en-PH", { month: "long" })}`}
+            {selectedDay ? fmt(`${selectedDay}T04:00:00Z`, { dateStyle: "full" }) : `Upcoming (${upcoming.length}) · Finished (${finished.length})`}
           </h3>
+          {selectedDay && (
+            <button type="button" onClick={() => setSelectedDay(null)} className="mb-2 min-h-11 text-xs font-bold text-sti-blue hover:underline">
+              Show upcoming exams
+            </button>
+          )}
           {listed.length === 0 ? (
-            <p className="text-sm text-gray-500">No exams {selectedDay ? "on this day" : "this month"}.</p>
+            <p className="text-sm text-gray-500">
+              {selectedDay ? "No exams on this day." : "No exams yet. They appear here as soon as your exams are scheduled."}
+            </p>
           ) : (
             <ul className="space-y-2">
-              {listed.map((event) => (
-                <li key={event._id} className="rounded-lg border border-gray-100 p-3">
+              {listed.map((event, index) => {
+                const done = examIsDone(event);
+                return (
+                <li key={event._id} className={`rounded-lg border p-3 ${done ? "border-gray-100 bg-gray-50/70" : "border-gray-100"}`}>
+                  {!selectedDay && done && index === upcoming.length && (
+                    <p className="sr-only">Finished exams</p>
+                  )}
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-gray-800">{event.subjectCode}{event.examKind === "Special" && <span className="ml-1.5 rounded bg-purple-50 px-1.5 py-0.5 align-middle text-[10px] font-bold text-purple-700">Special</span>}</p>
+                    <div className={`min-w-0 ${done ? "text-gray-400 line-through decoration-gray-400" : ""}`}>
+                      <p className="text-sm font-bold text-gray-800">{event.subjectCode}</p>
                       <p className="truncate text-sm text-gray-600">{event.subject}</p>
                     </div>
                     <StatusPill status={event.status} meta={STATUS} />
                   </div>
-                  <p className="mt-1.5 text-xs text-gray-500">
+                  <p className={`mt-1.5 text-xs text-gray-500 ${done ? "line-through decoration-gray-400" : ""}`}>
+                    {done && <span className="sr-only">Finished: </span>}
                     {TERM_LABELS[event.examType] || event.examType} · {fmt(event.examDate, { month: "short", day: "numeric", weekday: "short" })} · {timeRange(event)}
                     {event.room ? ` · Room ${event.room}` : ""}
                   </p>
-                  {event.sections?.length > 0 && (
-                    <p className="mt-1 text-xs text-gray-500">
+                  {event.mySection ? (
+                    <p className={`mt-1 text-xs font-semibold text-sti-blue ${done ? "line-through decoration-gray-400" : ""}`}>
+                      Your section: {event.mySection.name}{event.mySection.room ? ` · ${event.mySection.room}` : ""}
+                    </p>
+                  ) : event.sections?.length > 0 && (
+                    <p className={`mt-1 text-xs text-gray-500 ${done ? "line-through decoration-gray-400" : ""}`}>
                       Rooms by section: {event.sections.map((section) => `${section.name}${section.room ? ` (${section.room})` : ""}`).join(", ")}
                     </p>
                   )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </section>

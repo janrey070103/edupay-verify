@@ -58,10 +58,10 @@ const AdminDashboard = () => {
       )}
 
       <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <button type="button" onClick={() => navigate("/pending-students")} className="text-left">
-          <StatCard label="Pending Students" value={s.pendingStudents ?? 0} variant="icon" icon={IconUsers}
-            valueClassName="text-sti-blue" iconClassName="bg-amber-50 text-amber-600"
-            subLabel="Waiting for verification" subLabelClassName="bg-amber-50 text-amber-700" loading={loading} />
+        <button type="button" onClick={() => navigate("/reports")} className="text-left">
+          <StatCard label="Verified Students" value={s.verifiedStudents ?? 0} variant="icon" icon={IconUsers}
+            valueClassName="text-sti-blue" iconClassName="bg-green-50 text-green-700"
+            subLabel="Enrolled in your department" subLabelClassName="bg-green-50 text-green-700" loading={loading} />
         </button>
         <button type="button" onClick={() => navigate("/exam-schedule")} className="text-left">
           <StatCard label="Exams This Month" value={s.examsThisMonth ?? 0} variant="icon" icon={IconCalendar}

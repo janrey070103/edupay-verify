@@ -5,11 +5,12 @@ const DATE_SORTS = [
   { label: "Oldest first", sort: "createdAt", order: "asc" },
 ];
 
-const SortSelect = ({ options = DATE_SORTS, sort, order, onChange, label = "Sort by date created", className = "" }) => {
+// heading: a visible label above the dropdown ("Sort"), matching the other labelled filters.
+const SortSelect = ({ options = DATE_SORTS, sort, order, onChange, label = "Sort by date created", className = "", heading = "" }) => {
   const value = `${sort || options[0].sort}:${order || options[0].order}`;
   return (
-    <label className={`flex items-center gap-2 text-xs font-semibold text-gray-500 ${className}`}>
-      <span className="sr-only">{label}</span>
+    <label className={heading ? `block ${className}` : `flex items-center gap-2 text-xs font-semibold text-gray-500 ${className}`}>
+      {heading ? <span className="mb-1 block text-xs font-semibold text-gray-500">{heading}</span> : <span className="sr-only">{label}</span>}
       <select
         value={value}
         onChange={(event) => {

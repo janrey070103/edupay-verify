@@ -1,9 +1,9 @@
-import { useId, useState } from "react";
+import { useState } from "react";
 
 // Validated pair (dataviz validator, white surface): CVD ΔE 11.6 deutan,
 // normal-vision ΔE 33, both >= 3:1 contrast. Identity never rests on colour
 // alone: every slice is also named and valued in the legend and the table.
-const LEDGER_COLORS = { paid: "#16a34a", unpaid: "#b42318", tentativeTint: "#f6d5d1" };
+const LEDGER_COLORS = { paid: "#16a34a", unpaid: "#b42318" };
 
 const peso = (value) => new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(Number(value) || 0);
 const SIZE = 120;
@@ -13,17 +13,16 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 const GAP = 2; // px of surface between slices
 
 /**
- * Donut of paid vs not-paid tuition. Slices: paid (green), awaiting approval
- * (red, striped: still unpaid but on its way), not yet paid (red, solid).
+ * Donut of paid vs not-paid tuition. Slices: paid (green), not yet paid (red).
+ * Receipts are approved or rejected right away, so nothing waits in between.
  * Hover or focus a slice / legend row to read it in the centre.
  */
-const TuitionDonut = ({ paid, tentative, unpaid, total, centerNote }) => {
-  const patternId = `stripes-${useId().replace(/:/g, "")}`;
+// centerSub: an optional short second line under the note (e.g. a negative balance).
+const TuitionDonut = ({ paid, unpaid, total, centerNote, centerSub }) => {
   const [active, setActive] = useState(null);
 
   const slices = [
     { key: "paid", label: "Paid", value: paid, stroke: LEDGER_COLORS.paid },
-    { key: "tentative", label: "Awaiting approval", value: tentative, stroke: `url(#${patternId})` },
     { key: "unpaid", label: "Not yet paid", value: unpaid, stroke: LEDGER_COLORS.unpaid },
   ];
   const visible = slices.filter((slice) => slice.value > 0);
@@ -45,14 +44,7 @@ const TuitionDonut = ({ paid, tentative, unpaid, total, centerNote }) => {
     <figure className="m-0 flex flex-col items-center gap-5 sm:flex-row sm:items-center">
       <div className="relative h-44 w-44 shrink-0">
         <svg viewBox={`0 0 ${SIZE} ${SIZE}`} className="h-full w-full -rotate-90" role="img"
-          aria-label={`${paidPct}% of tuition paid: ${peso(paid)} paid, ${peso(tentative)} awaiting approval, ${peso(unpaid)} not yet paid, of ${peso(total)}.`}>
-          <defs>
-            {/* 45° tone-on-tone lines: the "on its way" texture. */}
-            <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <rect width="6" height="6" fill={LEDGER_COLORS.tentativeTint} />
-              <rect width="3" height="6" fill={LEDGER_COLORS.unpaid} />
-            </pattern>
-          </defs>
+          aria-label={`${paidPct}% of tuition paid: ${peso(paid)} paid, ${peso(unpaid)} not yet paid, of ${peso(total)}.`}>
           {/* Track */}
           <circle cx="60" cy="60" r={RADIUS} fill="none" stroke="#f3f4f6" strokeWidth={STROKE} />
           {arcs.map((arc) => (
@@ -75,7 +67,8 @@ const TuitionDonut = ({ paid, tentative, unpaid, total, centerNote }) => {
             </g>
           ))}
         </svg>
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center" aria-hidden="true">
+        {/* Kept inside the ring's hole (about 110px wide). */}
+        <div className="pointer-events-none absolute inset-0 mx-auto flex w-28 flex-col items-center justify-center text-center leading-tight" aria-hidden="true">
           {focused ? (
             <>
               <span className="text-lg font-black text-gray-900">{peso(focused.value)}</span>
@@ -86,6 +79,7 @@ const TuitionDonut = ({ paid, tentative, unpaid, total, centerNote }) => {
             <>
               <span className="text-3xl font-black text-gray-900">{paidPct}%</span>
               <span className="text-xs font-semibold text-gray-500">{centerNote || "paid"}</span>
+              {centerSub && <span className="mt-0.5 text-[11px] font-bold text-green-700">{centerSub}</span>}
             </>
           )}
         </div>
@@ -102,11 +96,7 @@ const TuitionDonut = ({ paid, tentative, unpaid, total, centerNote }) => {
                 className={`flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-sti-blue/20 ${active === slice.key ? "bg-gray-50" : ""}`}
               >
                 <svg width="14" height="14" className="shrink-0 rounded-sm" aria-hidden="true">
-                  {slice.key === "tentative" ? (
-                    <>
-                      <rect width="14" height="14" fill={`url(#${patternId})`} />
-                    </>
-                  ) : <rect width="14" height="14" fill={slice.stroke} />}
+                  <rect width="14" height="14" fill={slice.stroke} />
                 </svg>
                 <span className="flex-1 text-sm text-gray-600">{slice.label}</span>
                 <span className="text-sm font-bold text-gray-900">{peso(slice.value)}</span>

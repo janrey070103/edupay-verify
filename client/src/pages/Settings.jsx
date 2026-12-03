@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { changeMyPassword, getCurrentUser } from "../api/authApi";
-import { createCourse, updateCourse } from "../api/catalogApi";
+import { createCourse, getSubjects, updateCourse } from "../api/catalogApi";
 import { useToast } from "../context/ToastContext";
 import { useMyCourses, departmentName } from "../hooks/useCatalog";
 import { formatLastFirst } from "../utils/userPresentation";
 import Skeleton from "../components/ui/Skeleton";
+import Modal from "../components/ui/Modal";
 import { IconLoader } from "../components/icons/Icons";
 
 const INPUT = "min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm focus:border-sti-blue focus:outline-none focus:ring-2 focus:ring-sti-blue/20";
@@ -19,7 +20,8 @@ const Profile = ({ me, departments }) => {
     me.role === "admin" && ["Department", departmentName(departments, me.department)],
     me.studentId && [me.role === "student" ? "Student ID" : "Employee ID", me.studentId],
     me.role === "student" && ["Course", me.course],
-    me.role === "student" && ["Year / Semester", `Year ${me.yearLevel || "—"} · ${me.semester || "—"} · ${me.schoolYear || "—"}`],
+    me.role === "student" && ["Year / Section", `Year ${me.yearLevel || "—"} · Section ${me.section || "—"}${me.course && me.yearLevel && me.section ? ` (${me.course}-${me.yearLevel}${me.section})` : ""}`],
+    me.role === "student" && ["Semester", `${me.semester || "—"} · ${me.schoolYear || "—"}`],
   ].filter(Boolean);
   return (
     <dl className="grid gap-3 sm:grid-cols-2">
@@ -38,13 +40,21 @@ const PasswordForm = () => {
   const [form, setForm] = useState({ current: "", next: "", confirm: "" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [confirming, setConfirming] = useState(false);
 
-  const submit = async (event) => {
+  // Checks the form, then asks "Are you sure?" before changing anything.
+  const submit = (event) => {
     event.preventDefault();
     setError("");
     if (!form.current || !form.next) return setError("Enter your current password and a new password.");
     if (form.next.length < 6) return setError("New password must be at least 6 characters.");
     if (form.next !== form.confirm) return setError("New passwords do not match.");
+    if (form.next === form.current) return setError("The new password must be different from the current one.");
+    setConfirming(true);
+  };
+
+  const changePassword = async () => {
+    setConfirming(false);
     setSaving(true);
     try {
       await changeMyPassword(form.current, form.next);
@@ -76,12 +86,66 @@ const PasswordForm = () => {
         {saving && <IconLoader className="h-4 w-4" />}
         {saving ? "Saving…" : "Change password"}
       </button>
+
+      <Modal isOpen={confirming} onClose={() => setConfirming(false)} title="Change your password?">
+        <div className="space-y-4">
+          <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Are you sure you want to change your password? From now on you will sign in with the new password,
+            so make sure you remember it.
+          </p>
+          <div className="flex flex-wrap justify-end gap-3">
+            <button type="button" onClick={() => setConfirming(false)}
+              className="min-h-11 rounded-lg border border-gray-200 px-4 text-sm font-bold text-gray-700 hover:bg-gray-50">Cancel</button>
+            <button type="button" onClick={changePassword}
+              className="min-h-11 rounded-lg bg-sti-gold px-5 text-sm font-black text-sti-blue hover:bg-sti-gold-hover">Yes, change password</button>
+          </div>
+        </div>
+      </Modal>
     </form>
   );
 };
 
+// The school's subjects: typing a code in Exam Schedule fills in its title.
+const SubjectList = () => {
+  const [subjects, setSubjects] = useState(null);
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    let active = true;
+    getSubjects().then((list) => { if (active) setSubjects(Array.isArray(list) ? list : []); }).catch(() => { if (active) setSubjects([]); });
+    return () => { active = false; };
+  }, []);
+  if (subjects === null) return <Skeleton className="h-24 w-full rounded-lg" />;
+  const term = search.trim().toLowerCase();
+  const key = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const shown = subjects.filter((item) => !term || key(item.code).includes(key(term)) || item.title.toLowerCase().includes(term));
+  return (
+    <>
+      <label className="relative mb-3 block sm:max-w-sm">
+        <span className="sr-only">Search subjects</span>
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search code or subject…" className={INPUT} />
+      </label>
+      <div className="max-h-96 overflow-auto rounded-lg border border-gray-100">
+        <table className="w-full text-sm">
+          <thead className="sticky top-0 bg-gray-50 text-left text-xs uppercase tracking-wider text-gray-500">
+            <tr><th className="px-3 py-2">Subject Code</th><th className="px-3 py-2">Subject Name</th></tr>
+          </thead>
+          <tbody>
+            {shown.map((item) => (
+              <tr key={item.code} className="border-t border-gray-50">
+                <td className="whitespace-nowrap px-3 py-2 font-bold text-gray-800">{item.code}</td>
+                <td className="px-3 py-2 text-gray-700">{item.title}</td>
+              </tr>
+            ))}
+            {shown.length === 0 && <tr><td colSpan={2} className="px-3 py-4 text-center text-gray-500">No subjects match.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+};
+
 // Admins manage the course list of their own department. Codes are permanent:
-// a course is retired instead of deleted because records reference it.
+// a course is set to inactive instead of deleted because records reference it.
 const DepartmentCourses = () => {
   const { showToast } = useToast();
   const { department, departments, myCourses, loading, reload } = useMyCourses();
@@ -139,7 +203,9 @@ const DepartmentCourses = () => {
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-gray-800">
                     {course.code}
-                    {course.active === false && <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-gray-500">Retired</span>}
+                    {course.active === false
+                      ? <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-gray-500">Inactive</span>
+                      : <span className="ml-2 rounded bg-green-50 px-1.5 py-0.5 text-[10px] font-bold uppercase text-green-700">Active</span>}
                   </p>
                   <p className="text-sm text-gray-600">{course.name}</p>
                 </div>
@@ -148,10 +214,10 @@ const DepartmentCourses = () => {
                     className="min-h-11 rounded-lg bg-blue-50 px-3 text-xs font-bold text-sti-blue hover:bg-blue-100">Edit</button>
                   <button type="button" disabled={busy === course.code}
                     onClick={() => run(course.code, () => updateCourse(course.code, { active: course.active === false }),
-                      course.active === false ? `${course.code} re-activated.` : `${course.code} retired.`)}
+                      course.active === false ? `${course.code} is now active.` : `${course.code} is now inactive.`)}
                     className={`min-h-11 rounded-lg px-3 text-xs font-bold disabled:opacity-60 ${course.active === false
                       ? "bg-green-50 text-green-700 hover:bg-green-100" : "bg-amber-50 text-amber-700 hover:bg-amber-100"}`}>
-                    {course.active === false ? "Re-activate" : "Retire"}
+                    {course.active === false ? "Set active" : "Set inactive"}
                   </button>
                 </div>
               </>
@@ -195,6 +261,14 @@ const Settings = () => {
         <h2 className="mb-4 text-lg font-bold text-gray-800">Change password</h2>
         <PasswordForm />
       </section>
+
+      {me?.role === "admin" && (
+        <section className={CARD}>
+          <h2 className="mb-1 text-lg font-bold text-gray-800">Subjects</h2>
+          <p className="mb-3 text-sm text-gray-500">Type a subject code in Exam Schedule and its subject name fills in automatically.</p>
+          <SubjectList />
+        </section>
+      )}
 
       {me?.role === "admin" && (
         <section className={CARD}>

@@ -3,6 +3,16 @@ const ExamPermit = require("../Models/ExamPermit");
 const User = require("../Models/User");
 const { resolveCourse } = require("../utils/adminScope");
 const { forTeacher, proctoredBy } = require("../services/examSections");
+const { rosterForExam } = require("../services/examRoster");
+const { DEPARTMENTS } = require("../config/catalog");
+
+/** Semester and school year of an exam date: June-December 1st, January-May 2nd. */
+const semesterOf = (date) => {
+  const [year, month] = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit" })
+    .format(new Date(date)).split("-").map(Number);
+  const first = month >= 6 ? year : year - 1;
+  return { semester: month >= 6 ? "1st Semester" : "2nd Semester", schoolYear: `${first}-${first + 1}` };
+};
 
 const manilaDay = (value) => new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(value));
@@ -36,11 +46,11 @@ const examStatus = (exam, verification, now = new Date()) => {
 // year level) for the school year, with verification details for each.
 const getMyExamCalendar = async (req, res) => {
   try {
-    const student = await User.findById(req.user.id).select("studentId name course yearLevel semester schoolYear");
+    const student = await User.findById(req.user.id).select("studentId name course yearLevel section semester schoolYear");
     if (!student) return res.status(404).json({ message: "Student not found." });
     const course = await resolveCourse(student.course);
     const profile = { studentId: student.studentId, name: student.name, course: course?.code || student.course || null,
-      courseName: course?.name || null, yearLevel: student.yearLevel || null,
+      courseName: course?.name || null, yearLevel: student.yearLevel || null, section: student.section || null,
       semester: student.semester || null, schoolYear: student.schoolYear || null };
     if (!course) {
       return res.json({ student: profile, events: [],
@@ -65,10 +75,18 @@ const getMyExamCalendar = async (req, res) => {
     }));
 
     const now = new Date();
-    const events = exams.map((exam) => {
-      const verification = verifications.get(String(exam._id)) || null;
-      return { ...exam, status: examStatus(exam, verification, now), examStatus: exam.status, verification };
-    });
+    // Exams with sections: only the student's own section counts (a student
+    // without a section yet still sees every section).
+    const letter = String(student.section || "").toUpperCase();
+    const mineOf = (exam) => (exam.sections || []).find((section) => String(section.name).slice(-1).toUpperCase() === letter) || null;
+    const events = exams
+      .filter((exam) => !letter || !(exam.sections || []).length || mineOf(exam))
+      .map((exam) => {
+        const verification = verifications.get(String(exam._id)) || null;
+        const mySection = letter ? mineOf(exam) : null;
+        return { ...exam, ...(mySection ? { room: mySection.room || exam.room, mySection: { name: mySection.name, room: mySection.room || null } } : {}),
+          status: examStatus(exam, verification, now), examStatus: exam.status, verification };
+      });
     return res.json({ student: profile, events });
   } catch (error) {
     return res.status(500).json({ message: "Could not load your exams." });
@@ -88,11 +106,31 @@ const proctorStatus = (exam, now = new Date()) => {
 // the students whose permits were verified for it (and when) and the room capacity.
 const getTeacherExamCalendar = async (req, res) => {
   try {
-    const exams = (await Exam.find(proctoredBy(req.user.id))
+    const raw = await Exam.find(proctoredBy(req.user.id))
       .select("subject subjectCode examType examKind examDate schedule startTime endTime room capacity status course courseYear courseSection proctorName sections")
-      .sort({ examDate: 1 }).lean())
+      .sort({ examDate: 1 }).lean();
+    // The attendance sheet lists every student of the proctor's own section(s).
+    const rosters = new Map();
+    for (const exam of raw) {
+      const mine = (exam.sections || []).filter((section) => String(section.proctorId) === String(req.user.id)).map((section) => section.name);
+      // eslint-disable-next-line no-await-in-loop
+      const groups = (await rosterForExam(exam)).filter((group) => !mine.length || mine.includes(group.name));
+      rosters.set(String(exam._id), groups.flatMap((group) => group.students.map((student) => ({
+        studentId: student.studentId, name: student.name, firstName: student.firstName, middleName: student.middleName,
+        lastName: student.lastName, nameExtension: student.nameExtension, section: group.name }))));
+    }
+    const colleges = new Map();
+    for (const code of new Set(raw.map((exam) => exam.course).filter(Boolean))) {
+      // eslint-disable-next-line no-await-in-loop
+      const course = await resolveCourse(code);
+      const department = DEPARTMENTS.find((item) => item.code === course?.department);
+      colleges.set(code, department ? `College of ${department.name.replace(/&/g, "and")}` : null);
+    }
+    const exams = raw
       // A section proctor sees their own section's room and name.
-      .map((exam) => { const { sections, ...rest } = forTeacher(exam, req.user.id); return rest; });
+      .map((exam) => { const { sections, ...rest } = forTeacher(exam, req.user.id); return rest; })
+      .map((exam) => ({ ...exam, roster: rosters.get(String(exam._id)) || [], college: colleges.get(exam.course) || null,
+        ...semesterOf(exam.examDate) }));
     const ids = exams.map((exam) => exam._id);
     const verified = ids.length ? await ExamPermit.aggregate([
       { $match: { "scans.examId": { $in: ids } } },

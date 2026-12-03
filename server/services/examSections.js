@@ -4,8 +4,11 @@
 const Exam = require("../Models/Exam");
 const User = require("../Models/User");
 const Notification = require("../Models/Notification");
+const { manilaMonthRange } = require("../config/examWindows");
 
 const MAX_SECTIONS = 30;
+// A teacher proctors at most this many subjects (exams) in one exam term.
+const MAX_SUBJECTS_PER_TERM = 10;
 const clean = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const manilaDayKey = (value) => new Date(value).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
 
@@ -76,6 +79,8 @@ const resolveSectionProctors = async (sections, exam) => {
     status: { $ne: "Cancelled" }, examDate: { $gte: dayStart, $lt: dayEnd },
     $or: [{ proctorId: { $in: ids } }, { "sections.proctorId": { $in: ids } }],
   }).select("subjectCode schedule startTime endTime proctorId sections").lean();
+  const loadError = await proctorLoadProblem(ids, byId, exam);
+  if (loadError) return { error: loadError };
   for (const id of ids) {
     const clash = others.find((other) => overlaps(exam, other) && (String(other.proctorId) === id
       || (other.sections || []).some((section) => String(section.proctorId) === id)));
@@ -87,6 +92,29 @@ const resolveSectionProctors = async (sections, exam) => {
     const teacher = section.proctorId ? byId.get(section.proctorId) : null;
     return { ...section, proctorId: teacher ? teacher._id : null, proctorName: teacher?.name, proctorEmail: teacher?.email };
   }) };
+};
+
+/**
+ * A teacher may proctor at most MAX_SUBJECTS_PER_TERM subjects in one exam term
+ * (the term's exam month). Each exam counts once (whole exam or one section);
+ * cancelled exams and the exam being edited do not count.
+ */
+const proctorLoadProblem = async (ids, byId, exam) => {
+  if (!exam.examType || !ids.length) return "";
+  const { start, end } = manilaMonthRange(exam.examDate);
+  const exams = await Exam.find({
+    ...(exam._id ? { _id: { $ne: exam._id } } : {}),
+    examType: exam.examType, status: { $ne: "Cancelled" }, examDate: { $gte: start, $lt: end },
+    $or: [{ proctorId: { $in: ids } }, { "sections.proctorId": { $in: ids } }],
+  }).select("proctorId sections").lean();
+  for (const id of ids) {
+    const count = exams.filter((other) => String(other.proctorId) === id
+      || (other.sections || []).some((section) => String(section.proctorId) === id)).length;
+    if (count >= MAX_SUBJECTS_PER_TERM) {
+      return `${byId.get(id)?.name || "This teacher"} already proctors ${MAX_SUBJECTS_PER_TERM} subjects this ${exam.examType} term (the limit). Choose another teacher.`;
+    }
+  }
+  return "";
 };
 
 /** Every teacher assigned to an exam: the whole-exam proctor and section proctors. */
@@ -138,5 +166,51 @@ const proctoredBy = (teacherId) => ({ $or: [{ proctorId: teacherId }, { "section
 /** Exams still missing a proctor: no whole-exam proctor and no sections, or a section without one. */
 const MISSING_PROCTOR = { proctorId: null, $or: [{ sections: { $exists: false } }, { sections: { $size: 0 } }, { "sections.proctorId": null }] };
 
-module.exports = { sectionName, readSections, resolveSectionProctors, examProctorIds, notifySectionChanges, notifyTeacher,
+module.exports = { MAX_SUBJECTS_PER_TERM, proctorLoadProblem, sectionName, readSections, resolveSectionProctors, examProctorIds, notifySectionChanges, notifyTeacher,
   forTeacher, proctoredBy, MISSING_PROCTOR, MAX_SECTIONS };
+
+// ---- Students: notices about their exams ---------------------------------------
+const { codePattern } = require("../utils/adminScope");
+const TERM_LABELS = { Prelim: "Prelim", Midterm: "Midterm", PreFinal: "Pre-Finals", Final: "Finals" };
+const timeText = (exam) => {
+  const hm = (value) => { const [h, m] = String(value).split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+  return exam.startTime && exam.endTime ? `${hm(exam.startTime)} – ${hm(exam.endTime)}` : exam.schedule;
+};
+
+/**
+ * Tells the verified students of the exam's course (and year) about it, in
+ * their Exams notifications. kind: "scheduled" | "updated" | "cancelled".
+ */
+const notifyStudentsOfExam = async (exam, kind) => {
+  try {
+    if (!exam.course) return 0;
+    const students = await User.find({ role: "student", verificationStatus: "verified", isActive: { $ne: false },
+      course: codePattern(exam.course), ...(exam.courseYear ? { yearLevel: Number(exam.courseYear) } : {}) })
+      .select("studentId name section").lean();
+    if (!students.length) return 0;
+    // With sections, a student is told only about their own section (and room).
+    const sectionOf = (student) => (exam.sections || []).find((section) =>
+      String(section.name).slice(-1).toUpperCase() === String(student.section || "").toUpperCase());
+    const recipients = (exam.sections || []).length
+      ? students.filter((student) => !student.section || sectionOf(student)) : students;
+    if (!recipients.length) return 0;
+    const day = new Date(exam.examDate).toLocaleDateString("en-PH", { timeZone: "Asia/Manila", weekday: "short", month: "short", day: "numeric", year: "numeric" });
+    const rooms = (exam.sections || []).map((section) => `${section.name}${section.room ? ` (${section.room})` : ""}`).join(", ");
+    const what = `${exam.subject} (${exam.subjectCode}), ${TERM_LABELS[exam.examType] || exam.examType}`;
+    const title = { scheduled: "Upcoming Exam", updated: "Exam Schedule Updated", cancelled: "Exam Cancelled" }[kind];
+    const messageFor = (student) => {
+      if (kind === "cancelled") return `The ${what} exam on ${day} has been cancelled.`;
+      const mine = sectionOf(student);
+      const where = mine ? ` Section ${mine.name}${mine.room ? `, ${mine.room}` : ""}.` : rooms ? ` Rooms by section: ${rooms}.` : "";
+      return `${kind === "updated" ? "Updated: " : ""}${what} exam on ${day}, ${timeText(exam)}.${where}`;
+    };
+    await Notification.insertMany(recipients.map((student) => ({ studentId: student.studentId, studentName: student.name,
+      recipientRole: "student", title, message: messageFor(student) })));
+    return recipients.length;
+  } catch (error) {
+    console.error("Could not notify students about the exam:", error.message);
+    return 0;
+  }
+};
+
+module.exports.notifyStudentsOfExam = notifyStudentsOfExam;

@@ -34,7 +34,7 @@ const createCourse = async (req, res) => {
   } catch (error) { return res.status(500).json({ message: "Could not add the course." }); }
 };
 
-// Admin: rename, retire or re-activate a course of their department.
+// Admin: rename a course of their department or set it active / inactive.
 // Codes never change because existing records reference them.
 const updateCourse = async (req, res) => {
   try {

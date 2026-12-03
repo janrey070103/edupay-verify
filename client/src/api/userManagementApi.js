@@ -10,10 +10,6 @@ export const getUserSummary = async () => {
   return res.data;
 };
 
-export const getPendingStudents = async (params = {}) => {
-  const res = await API.get("/users/pending-students", { params });
-  return res.data;
-};
 
 export const verifyStudent = async (id) => {
   const res = await API.patch(`/users/${id}/verify`);
@@ -52,3 +48,4 @@ export const deactivateUser = async (id) => {
 
 // Admins: active teachers for proctor assignment.
 export const listTeachers = async () => (await API.get("/users/teachers")).data;
+export const importStudents = async (payload) => (await API.post("/users/import", payload)).data;

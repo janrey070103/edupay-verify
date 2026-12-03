@@ -17,7 +17,7 @@ export const StatusPill = ({ status, meta, small = false }) => {
  * Month grid of exams. Controlled: the page owns `month` and `selectedDay`.
  * statusMeta: { [status]: { label, Icon, pill, dot } }.
  */
-const ExamCalendar = ({ events, statusMeta, month, onMonthChange, selectedDay, onSelectDay }) => {
+const ExamCalendar = ({ events, statusMeta, month, onMonthChange, selectedDay, onSelectDay, isDone }) => {
   const todayKey = dayKey(new Date());
   const byDay = useMemo(() => {
     const map = new Map();
@@ -59,7 +59,7 @@ const ExamCalendar = ({ events, statusMeta, month, onMonthChange, selectedDay, o
               </span>
               <span className="mt-1 hidden w-full space-y-0.5 sm:block">
                 {items.slice(0, 2).map((event) => (
-                  <span key={event._id} className={`block truncate rounded px-1 py-0.5 text-[10px] font-bold ring-1 ring-inset ${statusMeta[event.status]?.pill}`}>
+                  <span key={event._id} className={`block truncate rounded px-1 py-0.5 text-[10px] font-bold ring-1 ring-inset ${statusMeta[event.status]?.pill} ${isDone?.(event) ? "line-through opacity-75" : ""}`}>
                     {event.subjectCode}
                   </span>
                 ))}

@@ -13,10 +13,49 @@ const TERMS = [
   { key: "Final", label: "Final" },
 ];
 const POLL_MS = 30000;
+// A negative amount is shown with a minus sign: "-₱103.88".
+const signedPeso = (amount) => (Number(amount) < 0 ? `-${peso(-Number(amount))}` : peso(amount));
 
 /**
- * Tuition Ledger: a live donut of paid vs not paid, with receipts awaiting
- * approval and the next progress payment shown as tentative amounts.
+ * The semester's figures as on the school's statement. A negative balance
+ * means the student paid more than the tuition: it is deducted next semester.
+ */
+const Statement = ({ ledger }) => {
+  const balance = Number(ledger.remainingBalance) || 0;
+  const credit = Number(ledger.carriedCredit) || 0;
+  const rows = [
+    ["Total assessment", peso(ledger.assessment ?? ledger.totalTuition)],
+    ["Old accounts", signedPeso(ledger.oldAccounts || 0)],
+    ["Total amount due", peso(ledger.totalTuition), true],
+    ["Amount paid", peso(ledger.paidAmount)],
+  ];
+  return (
+    <div className="mx-auto mt-5 max-w-sm rounded-lg border border-gray-100 px-4 py-3 text-sm">
+      {ledger.semester && <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-gray-400">{ledger.semester} · {ledger.schoolYear}</p>}
+      <dl className="space-y-1">
+        {rows.map(([label, value, strong]) => (
+          <div key={label} className="flex justify-between gap-4">
+            <dt className={strong ? "font-bold text-gray-800" : "text-gray-500"}>{label}</dt>
+            <dd className={strong ? "font-bold text-gray-800" : "text-gray-700"}>{value}</dd>
+          </div>
+        ))}
+        <div className="flex justify-between gap-4 border-t border-gray-100 pt-1.5">
+          <dt className="font-black text-gray-900">Total balance</dt>
+          <dd className={`font-black ${balance < 0 ? "text-green-700" : "text-gray-900"}`}>{signedPeso(balance)}</dd>
+        </div>
+      </dl>
+      {balance < 0 ? (
+        <p className="mt-2 text-xs text-green-700">You paid {peso(-balance)} more than your tuition. It will be deducted from next semester&apos;s tuition.</p>
+      ) : credit > 0 && (
+        <p className="mt-2 text-xs text-green-700">-{peso(credit)} paid ahead is deducted from your next term&apos;s due.</p>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Tuition Ledger: a live donut of paid vs not paid, the semester statement
+ * and the next payment due.
  * Refreshes every 30 s, when the tab regains focus, and when a notification
  * arrives (e.g. "Payment Approved").
  */
@@ -50,10 +89,8 @@ export default function StudentLedger() {
   const total = Math.max(0, Number(ledger?.totalTuition) || 0);
   const paid = Math.min(total, Math.max(0, Number(ledger?.paidAmount) || 0));
   const remaining = Math.max(0, Number(ledger?.remainingBalance ?? total - paid) || 0);
-  const tentative = Math.min(remaining, Math.max(0, Number(ledger?.tentative?.amount) || 0));
-  const unpaid = Math.max(0, remaining - tentative);
+  const unpaid = remaining;
   const terms = ledger?.terms || { Prelim: ledger?.prelim, Midterm: ledger?.midterm, PreFinal: ledger?.preFinal, Final: ledger?.final };
-  const unread = ledger?.tentative?.unreadCount || 0;
   const next = ledger?.nextPayment;
 
   return (
@@ -69,37 +106,28 @@ export default function StudentLedger() {
         </div>
       ) : (
         <div className="mt-5 grid gap-4 lg:grid-cols-5">
-          {/* Left: exam eligibility. Right: donut analytics and tentative amounts. */}
+          {/* Left: exam eligibility. Right: donut, statement and next payment. */}
           <div className="min-w-0 lg:col-span-2">
             <ExamEligibility rows={ledger.eligibility || TERMS.map(({ key }) => ({ term: key, status: terms[key] ? "approved" : "not_open" }))} />
           </div>
           <div className="min-w-0 lg:col-span-3">
             <div>
-              <TuitionDonut paid={paid} tentative={tentative} unpaid={unpaid} total={total}
-                centerNote={ledger.fullyPaid ? "paid in full ✓" : "paid"} />
+              <TuitionDonut paid={paid} unpaid={unpaid} total={total}
+                centerNote={ledger.fullyPaid ? "paid in full ✓" : "paid"}
+                centerSub={Number(ledger.remainingBalance) < 0 ? `Balance ${signedPeso(ledger.remainingBalance)}` : ""} />
             </div>
 
-            {(next || tentative > 0 || unread > 0) && (
+            <Statement ledger={ledger} />
+
+            {next && (
               <div className="mt-5 flex flex-wrap justify-center gap-2">
-                {next && (
-                  <div className="w-full max-w-xs rounded-lg border border-gray-100 bg-gray-50/80 px-4 py-3 text-center">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Next progress payment · tentative</p>
-                    <p className="mt-0.5 text-base font-black text-gray-900">{peso(next.amount)}</p>
-                    <p className="text-xs text-gray-500">
-                      to be cleared for {TERMS.find((term) => term.key === next.term)?.label || next.term} (tuition split over 4 terms)
-                    </p>
-                  </div>
-                )}
-                {(tentative > 0 || unread > 0) && (
-                  <div className="w-full max-w-xs rounded-lg border border-gray-100 bg-gray-50/80 px-4 py-3 text-center">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Awaiting cashier approval</p>
-                    <p className="mt-0.5 text-base font-black text-gray-900">{peso(tentative)}</p>
-                    <p className="text-xs text-gray-500">
-                      {ledger.tentative.count} receipt(s) submitted
-                      {unread > 0 ? ` · ${unread} with the amount still to be confirmed` : ""}
-                    </p>
-                  </div>
-                )}
+                <div className="w-full max-w-xs rounded-lg border border-gray-100 bg-gray-50/80 px-4 py-3 text-center">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Next payment</p>
+                  <p className="mt-0.5 text-base font-black text-gray-900">{peso(next.amount)}</p>
+                  <p className="text-xs text-gray-500">
+                    to be cleared for {TERMS.find((term) => term.key === next.term)?.label || next.term} (tuition split over 4 terms)
+                  </p>
+                </div>
               </div>
             )}
           </div>

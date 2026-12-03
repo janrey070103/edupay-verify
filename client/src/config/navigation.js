@@ -27,7 +27,6 @@ export const teacherNav = [
 export const adminNav = [
   { label: "Dashboard", path: "/admin", icon: "home" },
   { label: "Exam Schedule", path: "/exam-schedule", icon: "calendar" },
-  { label: "Pending Students", path: "/pending-students", icon: "users", badge: "pendingStudents" },
   { label: "Reports", path: "/reports", icon: "chart" },
   { label: "Notifications", path: "/notifications", icon: "bell", badge: "notifications" },
   { label: "Settings", path: "/settings", icon: "settings" },

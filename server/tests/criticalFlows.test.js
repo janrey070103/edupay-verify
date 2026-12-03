@@ -14,7 +14,6 @@ const TermSchedule = require("../Models/TermSchedule");
 const Exam = require("../Models/Exam");
 const { scanPermit } = require("../controllers/qrController");
 const { publish, mine } = require("../controllers/termScheduleController");
-const { approvePayment, rejectPayment, createDirectPayment } = require("../controllers/paymentController");
 
 const response = () => ({ statusCode: 200, body: null,
   status(code) { this.statusCode = code; return this; },
@@ -53,93 +52,31 @@ test("protected routes reject deactivated accounts and stale role claims", async
   } finally { User.findById = oldFind; process.env.JWT_SECRET = oldSecret; }
 });
 
-test("approval counts a payment once and rejects a duplicate transition", async () => {
-  const originals = { startSession: mongoose.startSession, findPayment: Payment.findOneAndUpdate,
-    findLedger: Ledger.findOne, upsertPermit: ExamPermit.findOneAndUpdate, notify: Notification.create,
-    findStudent: User.findOne };
-  const ledger = { studentId: "student-1", paidAmount: 0, totalTuition: 20000,
-    remainingBalance: 20000, fullyPaid: false, prelim: false,
-    save: async () => {} };
+test("an automatic approval counts a payment once", async () => {
+  const { approveAutomatically } = require("../controllers/paymentController");
+  const originals = { startSession: mongoose.startSession, fou: Payment.findOneAndUpdate, ledger: Ledger.findOne,
+    permit: ExamPermit.findOneAndUpdate, notify: Notification.create };
+  const ledger = { studentId: "student-1", paidAmount: 0, totalTuition: 20000, remainingBalance: 20000,
+    fullyPaid: false, prelim: false, midterm: false, preFinal: false, final: false, save: async () => {} };
   let pending = true;
-  let approvalNotification;
-  mongoose.startSession = async () => ({ withTransaction: async (callback) => callback(), endSession: async () => {} });
-  Payment.findOneAndUpdate = async () => {
-    if (!pending) return null;
+  mongoose.startSession = async () => ({ withTransaction: async (fn) => fn(), endSession: async () => {} });
+  // The status guard: only a Pending payment can be approved.
+  Payment.findOneAndUpdate = async (filter) => {
+    if (filter.status !== "Pending" || !pending) return null;
     pending = false;
-    return { _id: "payment-1", studentId: "student-1", studentName: "Student",
-      amount: 2500, examCoverage: "Prelim", paymentDescription: "Tuition - Prelim" };
+    return { _id: "payment-1", studentId: "student-1", studentName: "Student", amount: 5000, examCoverage: "Prelim", paymentDescription: "Tuition - Prelim" };
   };
   Ledger.findOne = () => ({ session: async () => ledger });
-  User.findOne = () => ({ session: async () => ({ isActive: true, verificationStatus: "verified" }) });
   ExamPermit.findOneAndUpdate = async () => ({});
-  Notification.create = async (values) => { approvalNotification = values[0]; return [{}]; };
+  Notification.create = async () => [{}];
   try {
-    const first = response();
-    await approvePayment({ params: { id: "payment-1" }, body: { amount: 2500 }, user: { id: "cashier-1" } }, first);
-    assert.equal(first.statusCode, 200);
-    assert.equal(ledger.paidAmount, 2500);
+    assert.ok(await approveAutomatically("payment-1", 5000));
+    assert.equal(await approveAutomatically("payment-1", 5000), null, "a second approval does nothing");
+    assert.equal(ledger.paidAmount, 5000);
     assert.equal(ledger.prelim, true);
-    assert.match(approvalNotification.message, /₱2,500\.00/);
-    assert.doesNotMatch(approvalNotification.message, /₱null/);
-    const second = response();
-    await approvePayment({ params: { id: "payment-1" }, body: { amount: 2500 }, user: { id: "cashier-1" } }, second);
-    assert.equal(second.statusCode, 409);
-    assert.equal(ledger.paidAmount, 2500);
   } finally {
-    mongoose.startSession = originals.startSession; Payment.findOneAndUpdate = originals.findPayment;
-    Ledger.findOne = originals.findLedger; ExamPermit.findOneAndUpdate = originals.upsertPermit;
-    Notification.create = originals.notify;
-    User.findOne = originals.findStudent;
-  }
-});
-
-test("rejection requires meaningful remarks", async () => {
-  const result = response();
-  await rejectPayment({ body: { remarks: "   " } }, result);
-  assert.equal(result.statusCode, 400);
-});
-
-test("rejection stores trimmed remarks without changing the ledger", async () => {
-  const originals = { startSession: mongoose.startSession, findPayment: Payment.findOneAndUpdate,
-    notify: Notification.create, findLedger: Ledger.findOne };
-  let update; let ledgerRead = false;
-  mongoose.startSession = async () => ({ withTransaction: async (callback) => callback(), endSession: async () => {} });
-  Payment.findOneAndUpdate = async (_filter, value) => { update = value; return { studentId: "student-1", studentName: "Student" }; };
-  Notification.create = async () => [{}];
-  Ledger.findOne = () => { ledgerRead = true; return null; };
-  try {
-    const res = response();
-    await rejectPayment({ params: { id: "payment-1" }, body: { remarks: "  Blurry image  " } }, res);
-    assert.equal(res.statusCode, 200);
-    assert.equal(update.$set.remarks, "Blurry image");
-    assert.equal(update.$set.status, "Rejected");
-    assert.equal(ledgerRead, false);
-  } finally {
-    mongoose.startSession = originals.startSession; Payment.findOneAndUpdate = originals.findPayment;
-    Notification.create = originals.notify; Ledger.findOne = originals.findLedger;
-  }
-});
-
-test("a direct payment without exam coverage still updates the approved ledger total", async () => {
-  const originals = { startSession: mongoose.startSession, findStudent: User.findOne,
-    createPayment: Payment.create, findLedger: Ledger.findOne, notify: Notification.create };
-  const ledger = { paidAmount: 0, totalTuition: 20000, remainingBalance: 20000, fullyPaid: false,
-    save: async () => {} };
-  mongoose.startSession = async () => ({ withTransaction: async (callback) => callback(), endSession: async () => {} });
-  User.findOne = () => ({ session: async () => ({ name: "Student" }) });
-  Payment.create = async (values) => [{ _id: "payment-1", ...values[0] }];
-  Ledger.findOne = () => ({ session: async () => ledger });
-  Notification.create = async () => [{}];
-  try {
-    const res = response();
-    await createDirectPayment({ user: { id: "cashier-1" }, body: { studentId: "student-1", amount: 1250 } }, res);
-    assert.equal(res.statusCode, 201);
-    assert.equal(ledger.paidAmount, 1250);
-    assert.equal(ledger.remainingBalance, 18750);
-  } finally {
-    mongoose.startSession = originals.startSession; User.findOne = originals.findStudent;
-    Payment.create = originals.createPayment; Ledger.findOne = originals.findLedger;
-    Notification.create = originals.notify;
+    mongoose.startSession = originals.startSession; Payment.findOneAndUpdate = originals.fou; Ledger.findOne = originals.ledger;
+    ExamPermit.findOneAndUpdate = originals.permit; Notification.create = originals.notify;
   }
 });
 

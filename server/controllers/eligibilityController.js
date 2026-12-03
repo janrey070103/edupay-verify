@@ -1,4 +1,6 @@
 const Ledger = require("../Models/Ledger");
+const { amountDue, openLedger, termTarget } = require("../services/tuition");
+const { currentLedger } = require("../services/ledgerStore");
 const Payment = require("../Models/Payments");
 const User = require("../Models/User");
 const ExamPermit = require("../Models/ExamPermit");
@@ -94,19 +96,22 @@ const buildEligibility = (terms, { termPayments = [], permits = [], schedules = 
 const buildLedgerView = (ledger, pendingReceipts = [], related = {}) => {
   const total = Math.max(0, Number(ledger.totalTuition) || 0);
   const paid = Math.max(0, Number(ledger.paidAmount) || 0);
-  const remaining = Math.max(0, Number(ledger.remainingBalance ?? total - paid) || 0);
+  // Negative when the student paid more than the whole balance (a credit for next semester).
+  const remaining = Number(ledger.remainingBalance ?? total - paid) || 0;
   const terms = Object.fromEntries(TERMS.map(({ key, field }) => [key, Boolean(ledger[field])]));
 
   const known = pendingReceipts.filter((item) => Number.isFinite(Number(item.amount)) && Number(item.amount) > 0);
-  const tentativeAmount = round2(Math.min(remaining, known.reduce((sum, item) => sum + Number(item.amount), 0)));
+  const tentativeAmount = round2(Math.min(Math.max(0, remaining), known.reduce((sum, item) => sum + Number(item.amount), 0)));
 
   let nextPayment = null;
   const nextIndex = TERMS.findIndex(({ key }) => !terms[key]);
+  // Extra paid beyond the terms cleared so far: deducted from the next term's due.
+  const cleared = Object.values(terms).filter(Boolean).length;
+  const carried = remaining <= 0 ? round2(-remaining)
+    : round2(Math.max(0, paid - termTarget({ ...ledger, totalTuition: total }, cleared)));
   if (remaining > 0 && nextIndex !== -1 && total > 0) {
-    const cumulativeTarget = (total / TERMS.length) * (nextIndex + 1);
-    const due = cumulativeTarget - paid;
-    const installment = total / TERMS.length;
-    nextPayment = { term: TERMS[nextIndex].key, amount: round2(Math.min(remaining, due > 0 ? due : installment)) };
+    // Same rule as the payment check: the rest of the next quarter after any carried-over extra.
+    nextPayment = { term: TERMS[nextIndex].key, amount: amountDue({ ...ledger, totalTuition: total, paidAmount: paid, remainingBalance: remaining }) };
   }
 
   return {
@@ -115,7 +120,15 @@ const buildLedgerView = (ledger, pendingReceipts = [], related = {}) => {
     totalTuition: round2(total),
     paidAmount: round2(paid),
     remainingBalance: round2(remaining),
-    fullyPaid: remaining === 0 && total > 0,
+    fullyPaid: remaining <= 0 && total > 0,
+    // Statement details: this semester's assessment, what the last semester left
+    // (negative = overpaid), the down payment, and extra carried forward.
+    semester: ledger.semester || null,
+    schoolYear: ledger.schoolYear || null,
+    assessment: round2(ledger.assessment ?? total - (Number(ledger.oldAccounts) || 0)),
+    oldAccounts: round2(ledger.oldAccounts || 0),
+    downPayment: round2(ledger.downPayment || 0),
+    carriedCredit: carried,
     terms,
     // Kept for pages that read the original ledger flags (e.g. My Exams).
     prelim: terms.Prelim, midterm: terms.Midterm, preFinal: terms.PreFinal, final: terms.Final,
@@ -134,10 +147,10 @@ const buildLedgerView = (ledger, pendingReceipts = [], related = {}) => {
 const getMyLedger = async (req, res) => {
   try {
     if (req.user.role !== "student") return res.status(403).json({ message: "Access Denied" });
-    const student = await User.findById(req.user.id).select("studentId course semester schoolYear");
+    const student = await User.findById(req.user.id).select("studentId course yearLevel semester schoolYear tuition");
     if (!student) return res.status(404).json({ message: "Student not found" });
     const [ledger, pendingReceipts, termPayments, permits, termSchedules] = await Promise.all([
-      Ledger.findOne({ studentId: student.studentId }).lean(),
+      currentLedger(student.studentId, { student }).then((doc) => (doc?.toObject ? doc.toObject() : doc) || null),
       Payment.find({ studentId: student.studentId, status: { $in: ["Pending", "Need Review"] } })
         .select("amount").lean(),
       Payment.find({ studentId: student.studentId, examCoverage: { $in: TERMS.map(({ key }) => key) } })
@@ -145,8 +158,7 @@ const getMyLedger = async (req, res) => {
       ExamPermit.find({ studentId: student.studentId }).select("examType permitStatus").lean(),
       schedulesForStudent(student).catch(() => ({ schedules: [] })),
     ]);
-    const view = ledger || new Ledger({ studentId: student.studentId }).toObject();
-    if (!ledger) delete view._id;
+    const view = ledger || openLedger(student);
     return res.json(buildLedgerView(view, pendingReceipts,
       { termPayments, permits, schedules: termSchedules.schedules, student }));
   } catch (error) {

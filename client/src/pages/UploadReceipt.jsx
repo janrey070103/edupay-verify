@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { uploadPayment } from "../api/paymentApi";
+import { readReceipt, uploadPayment } from "../api/paymentApi";
 import { getCurrentUser } from "../api/authApi";
 import { getMyLedger } from "../api/eligibilityApi";
-import { IconLoader } from "../components/icons/Icons";
-import { PAYMENT_CHANNELS, channelLabel, referenceHint } from "../utils/paymentChannels";
+import { IconEye, IconLoader } from "../components/icons/Icons";
+import Modal from "../components/ui/Modal";
+import { channelLabel } from "../utils/paymentChannels";
 import ReceiptCheckSummary from "../components/ReceiptCheckSummary";
 import { markMissing } from "../utils/fieldAlerts";
 
@@ -34,14 +35,14 @@ export default function UploadReceipt() {
   // Fully paid: no balance left (the server refuses any further receipt).
   const fullyPaid = Boolean(ledger?.fullyPaid) || (ledger?.hasLedger && remaining <= 0);
   const clearedTerms = ledger?.terms || {};
-  const [channel, setChannel] = useState("");
-  const channelRef = useRef(null);
   const [file, setFile] = useState(null);
-  // Typed by the student; the server reads the receipt to confirm them.
-  const [amount, setAmount] = useState("");
-  const [reference, setReference] = useState("");
-  const amountRef = useRef(null);
-  const referenceRef = useRef(null);
+  // Read from the receipt as soon as it is chosen: amount, reference, payment mode.
+  const [reading, setReading] = useState(null);
+  const [readingBusy, setReadingBusy] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  // Local preview of the chosen receipt (never uploaded until submitted).
+  const previewUrl = useMemo(() => (file ? URL.createObjectURL(file) : ""), [file]);
+  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(null);
@@ -58,39 +59,44 @@ export default function UploadReceipt() {
   const submit = async (event) => {
     event.preventDefault(); setError("");
     if (paymentType === "Term" && !term) return focusMissing(descriptionRef, "Please select an examination term.");
-    if (!channel) return focusMissing(channelRef, "Please select how you paid.");
-    if (!(Number(amount) > 0)) return focusMissing(amountRef, "Please enter the amount you sent to the school.");
-    if (reference.replace(/[^a-z0-9]/gi, "").length < 4) return focusMissing(referenceRef, "Please enter the reference number on your receipt.");
     if (!file) return focusMissing(fileRef, "Please upload your payment receipt.");
+    if (readingBusy) return setError("Your receipt is still being read. Please wait a moment.");
     if (!account) return setError("Your account is still loading. Try again shortly.");
     setLoading(true);
     try {
       const data = new FormData();
-      data.append("receipt", file);
+      // The reading done when the receipt was chosen is submitted; without it the receipt is sent again.
+      if (reading?.draftId) data.append("draftId", reading.draftId); else data.append("receipt", file);
       data.append("paymentType", paymentType);
       data.append("paymentDescription", paymentType === "Full Tuition" ? "Full Tuition Payment" : `Tuition - ${term}`);
       if (paymentType === "Term") data.append("examCoverage", term);
-      data.append("paymentChannel", channel);
-      data.append("claimedAmount", amount);
-      data.append("referenceNumber", reference.trim());
       setSubmitted(await uploadPayment(data));
     } catch (err) { setError(err.response?.data?.message || "Upload failed. Please try again."); }
     finally { setLoading(false); }
   };
 
-  if (submitted) return <section className="w-full rounded-xl border border-green-200 bg-white p-5 shadow-sm" aria-live="polite">
-    <h2 className="text-xl font-bold text-green-800">Receipt submitted for cashier review</h2>
-    <p className="mt-2 text-sm text-gray-600">Your payment remains pending until a cashier verifies its amount and approves it.</p>
+  if (submitted) {
+    const outcome = submitted.status === "Approved" ? { tone: "green", title: "Payment approved",
+      text: submitted.autoDecision?.reasons?.[0] || "Your receipt was checked and approved automatically." }
+      : submitted.status === "Rejected" ? { tone: "red", title: "Receipt rejected",
+        text: submitted.remarks || "The receipt does not match this payment." }
+      : { tone: "amber", title: "Receipt received", text: "Your receipt is being checked." };
+    const tones = { green: "border-green-200 text-green-800", red: "border-red-200 text-red-700", amber: "border-amber-200 text-amber-800" };
+    return <section className={`w-full rounded-xl border bg-white p-5 shadow-sm ${tones[outcome.tone].split(" ")[0]}`} aria-live="polite">
+    <h2 className={`text-xl font-bold ${tones[outcome.tone].split(" ")[1]}`}>{outcome.title}</h2>
+    <p className="mt-2 text-sm text-gray-600">{outcome.text}</p>
     <dl className="mt-5 space-y-2 text-sm">
       <div className="flex justify-between gap-4"><dt>Description</dt><dd className="font-semibold">{submitted.paymentDescription}</dd></div>
-      <div className="flex justify-between gap-4"><dt>Payment mode</dt><dd className="text-right font-semibold">{channelLabel(submitted.paymentChannel)}</dd></div>
-      <div className="flex justify-between gap-4"><dt>Amount sent</dt><dd className="font-semibold">{peso(submitted.claimedAmount ?? submitted.amount)}</dd></div>
+      <div className="flex justify-between gap-4"><dt>Payment mode (detected)</dt><dd className="text-right font-semibold">{submitted.paymentChannel ? channelLabel(submitted.paymentChannel) : "Not recognised"}</dd></div>
+      <div className="flex justify-between gap-4"><dt>Amount paid (from receipt)</dt><dd className="font-semibold">{submitted.ocrAmount != null ? peso(submitted.ocrAmount) : "Not read"}</dd></div>
+      <div className="flex justify-between gap-4"><dt>Tuition due for this payment</dt><dd className="font-semibold">{peso(submitted.autoDecision?.amountDue ?? 0)}</dd></div>
       <div className="flex justify-between gap-4"><dt>Reference no.</dt><dd className="text-right font-semibold">{submitted.referenceNumber || "—"}</dd></div>
       <div className="flex justify-between gap-4"><dt>Status</dt><dd className="font-semibold">{submitted.status}</dd></div>
     </dl>
     <ReceiptCheckSummary ocr={submitted.ocr} />
     <Link to="/history" className="mt-6 inline-flex min-h-11 items-center rounded-lg bg-sti-blue px-5 font-bold text-white">View payment history</Link>
   </section>;
+  }
 
   if (fullyPaid) return <section className="w-full rounded-xl border border-green-200 bg-white p-5 shadow-sm" aria-live="polite">
     <h2 className="text-xl font-bold text-green-800">Your tuition is fully paid</h2>
@@ -98,6 +104,11 @@ export default function UploadReceipt() {
       You have paid {peso(Number(ledger.paidAmount) || 0)} of {peso(Number(ledger.totalTuition) || 0)}, and all four exam terms are cleared.
       No more payments are needed, so receipts can no longer be uploaded.
     </p>
+    {Number(ledger.remainingBalance) < 0 && (
+      <p className="mt-3 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-800">
+        Your balance is <strong>-{peso(-Number(ledger.remainingBalance))}</strong>: you paid more than your tuition. It will be deducted from next semester&apos;s tuition.
+      </p>
+    )}
     <div className="mt-6 flex flex-wrap gap-3">
       <Link to="/history" className="inline-flex min-h-11 items-center rounded-lg bg-sti-blue px-5 font-bold text-white">View payment history</Link>
       <Link to="/student-exams" className="inline-flex min-h-11 items-center rounded-lg border border-gray-200 px-5 font-bold text-gray-700">My exams</Link>
@@ -106,7 +117,7 @@ export default function UploadReceipt() {
 
   return <form onSubmit={submit} noValidate className="w-full rounded-xl border border-gray-100 bg-white p-5 shadow-sm">
     <h2 className="text-xl font-bold text-gray-800">Upload Receipt</h2>
-    <p className="mt-1 text-sm text-gray-500">Your receipt will be reviewed by a cashier before it affects your ledger.</p>
+    <p className="mt-1 text-sm text-gray-500">Choose the term and your receipt: the amount and reference number are read from it, and it is checked automatically.</p>
     {error && <p role="alert" className="mt-5 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     <div className="mt-6 space-y-5">
       <div><label htmlFor="upload-id" className="mb-1 block text-sm font-semibold">Student ID</label>
@@ -119,8 +130,7 @@ export default function UploadReceipt() {
             const next = e.target.value;
             setPaymentType(next);
             setTerm("");
-            // Full tuition: start from the remaining balance (the student can still edit it).
-            if (next === "Full Tuition" && !amount && remaining > 0) setAmount(String(remaining));
+            setReading(null); setFile(null); if (fileRef.current) fileRef.current.value = "";
           }}
           className="min-h-11 w-full rounded-lg border border-gray-200 px-3 focus:border-sti-blue focus:outline-none">
           <option value="Term">Exam term payment</option>
@@ -128,7 +138,8 @@ export default function UploadReceipt() {
         </select></div>
       {paymentType === "Term" ? (
         <div><label htmlFor="upload-description" className="mb-1 block text-sm font-semibold">Examination term *</label>
-          <select id="upload-description" ref={descriptionRef} value={term} onChange={(e) => setTerm(e.target.value)}
+          <select id="upload-description" ref={descriptionRef} value={term}
+            onChange={(e) => { setTerm(e.target.value); setReading(null); setFile(null); if (fileRef.current) fileRef.current.value = ""; }}
             className="min-h-11 w-full rounded-lg border border-gray-200 px-3 focus:border-sti-blue focus:outline-none">
             <option value="">Select an examination term</option>
             {TERMS.map((value) => (
@@ -144,42 +155,64 @@ export default function UploadReceipt() {
         <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
           This pays your whole remaining tuition{remaining > 0 ? <> of <strong>{peso(remaining)}</strong></> : ""} for{" "}
           {account?.semester || "the current semester"} ({account?.schoolYear || "the current school year"}).
-          Once the cashier confirms the full amount, all four exam terms are cleared at once.
+          Once this payment is approved, all four exam terms are cleared at once.
         </p>
       )}
-      <div><label htmlFor="upload-channel" className="mb-1 block text-sm font-semibold">Payment mode *</label>
-        <select id="upload-channel" ref={channelRef} value={channel} onChange={(e) => setChannel(e.target.value)}
-          className="min-h-11 w-full rounded-lg border border-gray-200 px-3 focus:border-sti-blue focus:outline-none">
-          <option value="">Select how you paid</option>
-          {PAYMENT_CHANNELS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-        </select>
-        <p className="mt-1 text-xs text-gray-500">
-          {PAYMENT_CHANNELS.find((item) => item.value === channel)?.hint || "Where you made the payment shown on your receipt."}
-        </p></div>
-      <div className="grid gap-5 sm:grid-cols-2">
-        <div><label htmlFor="upload-amount" className="mb-1 block text-sm font-semibold">Amount sent to the school *</label>
-          <div className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-semibold text-gray-500">₱</span>
-            <input id="upload-amount" ref={amountRef} type="number" min="1" step="0.01" inputMode="decimal" value={amount}
-              onChange={(e) => setAmount(e.target.value)} placeholder="0.00"
-              className="min-h-11 w-full rounded-lg border border-gray-200 pl-7 pr-3 focus:border-sti-blue focus:outline-none" />
-          </div>
-          <p className="mt-1 text-xs text-gray-500">The amount on the receipt, <strong>not including</strong> any service fee.</p></div>
-        <div><label htmlFor="upload-reference" className="mb-1 block text-sm font-semibold">{referenceHint(channel).label} *</label>
-          <input id="upload-reference" ref={referenceRef} type="text" autoComplete="off" maxLength={40} value={reference}
-            onChange={(e) => setReference(e.target.value)} placeholder={referenceHint(channel).placeholder}
-            className="min-h-11 w-full rounded-lg border border-gray-200 px-3 uppercase focus:border-sti-blue focus:outline-none" />
-          <p className="mt-1 text-xs text-gray-500">{referenceHint(channel).hint}</p></div>
-      </div>
+      <p className="rounded-lg border border-gray-100 bg-gray-50 p-3 text-xs text-gray-600">
+        Accepted receipts: STI West Negros University official receipt, bank transfer, Palawan Express, M Lhuillier,
+        or an online payment receipt (GCash, Maya, online banking). The payment mode is read from your receipt.
+      </p>
       <div><label htmlFor="upload-file" className="mb-1 block text-sm font-semibold">Payment receipt *</label>
-        <input id="upload-file" ref={fileRef} type="file" accept="image/jpeg,image/png,application/pdf"
-          onChange={(e) => {
-            const selected = e.target.files?.[0] || null;
-            if (selected && selected.size > 10 * 1024 * 1024) { setFile(null); setError("Receipt must be 10 MB or smaller."); e.target.value = ""; }
-            else { setFile(selected); setError(""); }
-          }}
-          className="block min-h-11 w-full rounded-lg border border-gray-200 p-2 text-sm" />
-        <p className="mt-1 text-xs text-gray-500">JPG, PNG, or PDF; maximum 10 MB.</p></div>
+        <div className="flex items-stretch gap-2">
+          <input id="upload-file" ref={fileRef} type="file" accept="image/jpeg,image/png,application/pdf"
+            onChange={async (e) => {
+              const selected = e.target.files?.[0] || null;
+              setReading(null);
+              if (selected && selected.size > 10 * 1024 * 1024) { setFile(null); setError("Receipt must be 10 MB or smaller."); e.target.value = ""; return; }
+              setFile(selected); setError("");
+              if (!selected) return;
+              if (paymentType === "Term" && !term) { setError("Select the examination term first, then choose the receipt."); setFile(null); e.target.value = ""; return; }
+              // Read the receipt now: the amount and reference fill in below.
+              setReadingBusy(true);
+              try {
+                const data = new FormData();
+                data.append("receipt", selected);
+                data.append("paymentType", paymentType);
+                if (paymentType === "Term") data.append("examCoverage", term);
+                setReading(await readReceipt(data));
+              } catch (err) {
+                setError(err.response?.data?.message || "Could not read the receipt. Try again.");
+              } finally { setReadingBusy(false); }
+            }}
+            className="block min-h-11 min-w-0 flex-1 rounded-lg border border-gray-200 p-2 text-sm" />
+          <button type="button" onClick={() => setPreviewOpen(true)} disabled={!file}
+            aria-label="View the selected receipt" title={file ? "View receipt" : "Choose a receipt first"}
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-gray-200 text-sti-blue hover:bg-blue-50 disabled:cursor-not-allowed disabled:text-gray-300">
+            <IconEye className="h-5 w-5" />
+          </button>
+        </div>
+        <p className="mt-1 text-xs text-gray-500">JPG, PNG, or PDF; maximum 10 MB. It is read as soon as you choose it.</p></div>
+
+      {/* Filled in automatically from the receipt. */}
+      {(readingBusy || reading) && (
+        <div className="grid gap-5 sm:grid-cols-2" aria-live="polite">
+          <div><label htmlFor="upload-amount" className="mb-1 block text-sm font-semibold">Amount paid <span className="font-normal text-gray-400">· from receipt</span></label>
+            <ReadOnlyField id="upload-amount" loading={readingBusy}
+              value={reading ? (reading.amount != null ? peso(reading.amount) : "Not found on the receipt") : ""} />
+            {reading && reading.amount != null && reading.due != null && (
+              <p className={`mt-1 text-xs ${reading.amount + 0.5 < reading.due ? "text-red-600" : "text-gray-500"}`}>
+                {reading.amount + 0.5 < reading.due ? `Less than the ${peso(reading.due)} due.`
+                  : reading.remaining != null && reading.amount > reading.remaining + 0.005
+                    ? `${peso(reading.amount - reading.remaining)} more than your balance: your balance becomes -${peso(reading.amount - reading.remaining)}, deducted next semester.`
+                  : reading.amount > reading.due + 0.5 ? `${peso(reading.amount - reading.due)} more than this payment's due; it goes to the next term.`
+                    : "Matches the amount due."}
+              </p>
+            )}</div>
+          <div><label htmlFor="upload-reference" className="mb-1 block text-sm font-semibold">Reference number <span className="font-normal text-gray-400">· from receipt</span></label>
+            <ReadOnlyField id="upload-reference" loading={readingBusy} value={reading ? (reading.reference || "Not found on the receipt") : ""} />
+            {reading?.paymentChannel && <p className="mt-1 text-xs text-gray-500">Payment mode: {channelLabel(reading.paymentChannel)}</p>}</div>
+        </div>
+      )}
     </div>
     {loading && (
       <div role="status" aria-live="polite" className="mt-6 flex items-center gap-3 rounded-lg border border-blue-100 bg-blue-50 p-4">
@@ -193,9 +226,14 @@ export default function UploadReceipt() {
         </div>
       </div>
     )}
-    <button type="submit" disabled={loading || !account} aria-busy={loading}
+    <Modal isOpen={previewOpen && Boolean(file)} onClose={() => setPreviewOpen(false)} title={file?.name || "Receipt"} size="xl">
+      {file?.type === "application/pdf"
+        ? <iframe src={previewUrl} title="Receipt preview" className="h-[70vh] w-full rounded-lg border border-gray-100" />
+        : previewUrl && <img src={previewUrl} alt="Selected receipt" className="mx-auto max-h-[70vh] w-auto rounded-lg object-contain" />}
+    </Modal>
+    <button type="submit" disabled={loading || readingBusy || !account} aria-busy={loading}
       className="mt-7 inline-flex min-h-11 items-center gap-2 rounded-lg bg-sti-gold px-5 font-black text-sti-blue disabled:cursor-wait disabled:opacity-60">
       {loading && <IconLoader className="h-4 w-4" />}
-      {loading ? "Uploading…" : "Submit receipt for review"}</button>
+      {loading ? "Uploading…" : "Submit receipt"}</button>
   </form>;
 }

@@ -7,7 +7,7 @@ import {
   updateExam,
 } from "../api/examApi";
 import { listTeachers } from "../api/userManagementApi";
-import { publishTermSchedule, getTermSchedules } from "../api/termScheduleApi";
+import { getSubjects } from "../api/catalogApi";
 import { useToast } from "../context/ToastContext";
 import PageHeader from "../components/ui/PageHeader";
 import Drawer from "../components/ui/Drawer";
@@ -17,12 +17,11 @@ import { useMyCourses } from "../hooks/useCatalog";
 import ExamTimeInput from "../components/ui/ExamTimeInput";
 import ExamSectionsEditor from "../components/ExamSectionsEditor";
 import { emptySection, sectionsFromExam, sectionsPayload, sectionsProblem } from "../utils/examSections";
-import { currentSchoolYear } from "../utils/schoolYear";
 import { markMissing } from "../utils/fieldAlerts";
 
 import { examTimeProblem } from "../utils/examTime";
-import { examPeriodForDate, examScheduleProblem, isPastDay, manilaMidnight, todayKey, TERM_LABELS,
-  examPeriodProblem, examPeriodWindow, manilaDayKey, periodDay, rangeText, shortDate } from "../utils/examPeriod";
+import { examPeriodForDate, examScheduleProblem, isPastDay, manilaMidnight, TERM_LABELS,
+  examPeriodProblem, examPeriodWindow, manilaDayKey, periodDay, rangeText } from "../utils/examPeriod";
 
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -57,22 +56,15 @@ const ExamSchedule = () => {
   const [teachers, setTeachers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
-  const [published, setPublished] = useState([]);
-  const [publishForm, setPublishForm] = useState({ examDate: "", semester: "", schoolYear: "", examType: "" });
-  const [publishLoading, setPublishLoading] = useState(false);
-  const [publishMessage, setPublishMessage] = useState("");
-
-  useEffect(() => { getTermSchedules().then(setPublished).catch(() => {}); }, []);
-  const handlePublish = async (event) => {
-    event.preventDefault(); setPublishMessage(""); setPublishLoading(true);
-    try {
-      await publishTermSchedule({ ...publishForm, schoolYear: currentSchoolYear() });
-      setPublished(await getTermSchedules());
-      setPublishMessage("Term published for your department. Your department's students have been notified.");
-      showToast("Exam schedule published.", "success");
-    } catch (err) { showToast(err.response?.data?.message || "Could not publish schedule.", "error"); }
-    finally { setPublishLoading(false); }
-  };
+  // Subject list: typing a subject code fills in the subject title.
+  const [subjects, setSubjects] = useState([]);
+  useEffect(() => { getSubjects().then((list) => setSubjects(Array.isArray(list) ? list : [])).catch(() => {}); }, []);
+  const subjectKey = (value) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const findSubject = (code) => subjects.find((item) => subjectKey(item.code) === subjectKey(code)) || null;
+  const setSubjectCode = (code) => setFormData((prev) => {
+    const match = findSubject(code);
+    return { ...prev, subjectCode: code.toUpperCase(), subject: match ? match.title : (findSubject(prev.subjectCode) ? "" : prev.subject) };
+  });
 
   // Selected date and drawer state
   const [selectedDate, setSelectedDate] = useState(null);
@@ -203,12 +195,9 @@ const ExamSchedule = () => {
     setShowDrawer(true);
   };
 
-  // Course year and capacity are required for every exam.
+  // The course year is required for every exam.
   const yearCapacityProblem = () => {
     if (!formData.courseYear) { markMissing(["exam-course-year"])?.focus(); return "Choose the course year."; }
-    if (!(Number.isInteger(Number(formData.capacity)) && Number(formData.capacity) >= 1)) {
-      markMissing(["exam-capacity"])?.focus(); return "Enter the capacity (number of students, at least 1).";
-    }
     return "";
   };
 
@@ -238,7 +227,7 @@ const ExamSchedule = () => {
         ...formData,
         room: "",
         courseSection: "",
-        capacity: Number(formData.capacity),
+        examKind: "Regular",
         sections: sectionsPayload(sections),
       });
       showToast(`Exam added with ${sections.length} section${sections.length === 1 ? "" : "s"}.`, "success");
@@ -277,7 +266,7 @@ const ExamSchedule = () => {
     try {
       await updateExam(selectedExam._id, {
         ...formData,
-        capacity: Number(formData.capacity),
+        examKind: "Regular",
         sections: sectionsPayload(sections),
         courseSection: "",
       });
@@ -340,47 +329,6 @@ const ExamSchedule = () => {
 
   return (
     <div>
-      <section className="mb-5 rounded-xl border border-gray-100 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-bold text-gray-800">Publish examination term</h2>
-        <p className="mt-1 text-sm text-gray-500">Sets your department's exam date for a term. Other departments set their own dates.</p>
-        <p className="mt-1 text-sm text-gray-500">This publishes a term date for students. Subject exams and proctor assignments below remain separate.</p>
-        <form onSubmit={handlePublish} className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="text-sm font-semibold text-gray-700">Exam date
-            <input type="date" required min={todayKey()} value={publishForm.examDate} onChange={(e) => setPublishForm({ ...publishForm, examDate: e.target.value })}
-              className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3" /></label>
-          <label className="text-sm font-semibold text-gray-700">Semester
-            <select required value={publishForm.semester} onChange={(e) => setPublishForm({ ...publishForm, semester: e.target.value })}
-              className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3">
-              <option value="">Select semester</option><option>1st Semester</option><option>2nd Semester</option>
-            </select></label>
-          <label className="text-sm font-semibold text-gray-700">School year
-            <input value={currentSchoolYear()} readOnly aria-readonly="true" title="Set automatically to the current school year"
-              className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3 cursor-not-allowed bg-gray-50 font-semibold text-gray-700" /></label>
-          <label className="text-sm font-semibold text-gray-700">Exam term
-            <select required value={publishForm.examType} onChange={(e) => setPublishForm({ ...publishForm, examType: e.target.value })}
-              className="mt-1 min-h-11 w-full rounded-lg border border-gray-200 px-3">
-              <option value="">Select term</option>{EXAM_TYPES.map((term) => <option key={term}>{term}</option>)}
-            </select></label>
-          <button type="submit" disabled={publishLoading} aria-busy={publishLoading} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-sti-gold px-5 font-black text-sti-blue disabled:opacity-50 sm:col-span-2 lg:col-span-4 lg:justify-self-start">
-            {publishLoading && <IconLoader className="h-4 w-4" />}
-            {publishLoading ? "Publishing…" : "Publish schedule"}</button>
-        </form>
-        {publishMessage && <p role="status" className="mt-3 text-sm font-semibold text-green-700">{publishMessage}</p>}
-        <h3 className="mt-6 text-sm font-bold text-gray-700">Published terms</h3>
-        {published.length === 0 ? <p className="mt-2 text-sm text-gray-500">No terms published yet.</p> :
-          <ul className="mt-2 grid gap-2 sm:grid-cols-2">{published.map((item) => <li key={item._id} className="rounded-lg border border-gray-100 p-3 text-sm">
-            <strong>{item.examType}</strong> · {item.semester} · {item.schoolYear} · {formatDate(item.examDate)}
-            {item.schoolWide ? (
-              <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-gray-500"
-                title="Published before departments existed. Applies to your students until your department publishes its own date for this term.">
-                School-wide
-              </span>
-            ) : (
-              <span className="ml-2 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold uppercase text-sti-blue">{item.department}</span>
-            )}
-          </li>)}</ul>}
-      </section>
-
       <div className="grid gap-4 lg:grid-cols-4 lg:gap-5">
         {/* Calendar */}
         <div className="lg:col-span-3">
@@ -456,7 +404,7 @@ const ExamSchedule = () => {
                               key={i}
                               className="text-[10px] px-2 py-1 truncate font-bold cursor-pointer transition-all shadow-sm flex items-center gap-1 bg-blue-50 text-blue-700 border-y border-blue-200/60 rounded"
                             >
-                              {e.examKind === "Special" ? "Special: " : e.examType ? `${e.examType}: ` : ""}{e.subjectCode}
+                              {e.examType ? `${e.examType}: ` : ""}{e.subjectCode}
                             </div>
                           ))}
                         {exams.filter((e) => new Date(e.examDate).getDate() === day).length > 2 && (
@@ -507,9 +455,6 @@ const ExamSchedule = () => {
                       <span className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-bold ${exam.course ? "bg-blue-50 text-sti-blue" : "bg-amber-50 text-amber-700"}`}>
                         {exam.course || "No course"}
                       </span>
-                      {exam.examKind === "Special" && (
-                        <span className="ml-1 rounded bg-purple-50 px-1.5 py-0.5 text-[10px] font-bold text-purple-700">Special</span>
-                      )}
                     </p>
                     <p className="text-xs text-gray-600">{exam.schedule}</p>
                     {exam.sections?.length > 0 ? (
@@ -582,43 +527,12 @@ const ExamSchedule = () => {
             )}
           </div>
 
-          <fieldset>
-            <legend className="mb-2 block text-sm font-semibold text-gray-700">Exam kind</legend>
-            <div className="grid grid-cols-2 gap-2" role="radiogroup">
-              {[
-                { value: "Regular", hint: "Within the 4-day exam period" },
-                { value: "Special", hint: "Make-up, after the period" },
-              ].map((option) => (
-                <label key={option.value}
-                  className={`cursor-pointer rounded-lg border px-3 py-2 text-sm transition ${formData.examKind === option.value
-                    ? "border-blue-600 bg-blue-50 text-blue-800 ring-2 ring-blue-500/20" : "border-gray-200 text-gray-700 hover:bg-gray-50"}`}>
-                  <input type="radio" name="examKind" value={option.value} className="sr-only"
-                    checked={formData.examKind === option.value}
-                    onChange={() => setFormData({ ...formData, examKind: option.value })} />
-                  <span className="block font-bold">{option.value}</span>
-                  <span className="block text-[11px] text-gray-500">{option.hint}</span>
-                </label>
-              ))}
-            </div>
-            <p className="mt-2 rounded-lg bg-gray-50 p-2 text-xs text-gray-600" aria-live="polite">
-              {drawerExamPeriod
-                ? <>{TERM_LABELS[formData.examType]} exam period: <strong>{rangeText(drawerExamPeriod)}</strong> (4 days from the first exam). Special exams: from <strong>{shortDate(drawerExamPeriod.specialFrom)}</strong>.</>
-                : <>No regular {TERM_LABELS[formData.examType]} exam yet. {formData.examKind === "Regular" ? "This exam starts the 4-day period (this date is day 1)." : "Add the regular exams first; Special exams come after the 4-day period."}</>}
-            </p>
-          </fieldset>
-
           <div>
-            <label htmlFor="exam-subject" className="block text-sm font-semibold text-gray-700 mb-2">
-              Subject <span className="text-red-500">*</span>
-            </label>
-            <input
-              id="exam-subject"
-              type="text"
-              value={formData.subject}
-              onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
-              placeholder="e.g., Mathematics 101"
-              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
+            <p className="rounded-lg bg-gray-50 p-2 text-xs text-gray-600" aria-live="polite">
+              {drawerExamPeriod
+                ? <>{TERM_LABELS[formData.examType]} exam period: <strong>{rangeText(drawerExamPeriod)}</strong> (4 days from the first exam).</>
+                : <>No {TERM_LABELS[formData.examType]} exam yet. This exam starts the 4-day period (this date is day 1).</>}
+            </p>
           </div>
 
           <div>
@@ -628,33 +542,42 @@ const ExamSchedule = () => {
             <input
               id="exam-subject-code"
               type="text"
+              list="exam-subject-codes"
+              autoComplete="off"
               value={formData.subjectCode}
-              onChange={(e) => setFormData({ ...formData, subjectCode: e.target.value })}
-              placeholder="e.g., MATH101"
-              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              onChange={(e) => setSubjectCode(e.target.value)}
+              placeholder="e.g., CC101"
+              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm uppercase focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             />
+            <datalist id="exam-subject-codes">
+              {subjects.map((item) => <option key={item.code} value={item.code}>{item.title}</option>)}
+            </datalist>
+          </div>
+
+          <div>
+            <label htmlFor="exam-subject" className="block text-sm font-semibold text-gray-700 mb-2">
+              Subject <span className="text-red-500">*</span>
+            </label>
+            {findSubject(formData.subjectCode) ? (
+              <input id="exam-subject" type="text" value={formData.subject} readOnly aria-readonly="true"
+                className="w-full cursor-not-allowed rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm font-semibold text-gray-700" />
+            ) : (
+              <>
+                <input id="exam-subject" type="text" value={formData.subject}
+                  onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
+                  placeholder="Fills in from the subject code"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20" />
+                {formData.subjectCode && (
+                  <p className="mt-1 text-xs text-amber-700">This code is not in the subject list yet. Type the subject title.</p>
+                )}
+              </>
+            )}
           </div>
 
           {/* Picked (start/end) or typed manually; the schedule text is what everyone sees. */}
           <ExamTimeInput key={`${drawerMode}-${selectedExam?._id || "new"}-${showDrawer}`} value={formData}
             onChange={(patch) => setFormData((prev) => ({ ...prev, ...patch }))} />
 
-          <div>
-            <label htmlFor="exam-capacity" className="block text-sm font-semibold text-gray-700 mb-2">
-              Capacity <span className="text-red-500">*</span>
-            </label>
-            <input
-              id="exam-capacity"
-              type="number"
-              min="1"
-              step="1"
-              inputMode="numeric"
-              value={formData.capacity}
-              onChange={(e) => setFormData({ ...formData, capacity: e.target.value })}
-              placeholder="e.g., 50"
-              className="w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
-          </div>
 
           <div>
             <label htmlFor="exam-course" className="block text-sm font-semibold text-gray-700 mb-2">

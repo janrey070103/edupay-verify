@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { getMyNotifications } from "../api/notificationApi";
 import { getPaymentSummary } from "../api/paymentApi";
-import { getPendingStudents } from "../api/userManagementApi";
 import { NAV_BADGES_EVENT } from "../utils/navBadges";
 
 const POLL_INTERVAL = 30000;
@@ -14,14 +13,14 @@ const SOURCES = {
     const summary = await getPaymentSummary();
     return (summary?.pending ?? 0) + (summary?.needReview ?? 0);
   },
-  pendingStudents: async () => (await getPendingStudents({ limit: 1 }))?.meta?.total ?? 0,
 };
 
 const KEYS_BY_ROLE = {
   student: ["notifications"],
   teacher: ["notifications"],
-  cashier: ["pendingPayments", "notifications"],
-  admin: ["pendingStudents", "notifications"],
+  // Receipts are decided automatically, so the cashier has nothing waiting for review.
+  cashier: ["notifications"],
+  admin: ["notifications"],
   super_admin: ["notifications"],
 };
 

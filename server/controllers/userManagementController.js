@@ -6,7 +6,8 @@ const Ledger = require("../Models/Ledger");
 const ExamPermit = require("../Models/ExamPermit");
 const { escapeRegex, paginate, readDateRange, readPaging, readSort } = require("../utils/pagination");
 const { hasNameParts, readNameParts, nameProblem, validStudentId, studentEmail } = require("../utils/personName");
-const { courseScope, inScope, resolveCourse, allCoursePatterns } = require("../utils/adminScope");
+const { courseScope, inScope, resolveCourse, allCoursePatterns, codePattern, normalizeCode } = require("../utils/adminScope");
+const { allCourses } = require("../services/catalogService");
 
 // Students whose stored course matches no catalogue course (old typed values).
 // No Admin sees them; the Super Admin corrects them in User Management.
@@ -24,11 +25,27 @@ const { currentSchoolYear } = require("../config/schoolYear");
 
 const ALLOWED_ROLES = ["student", "cashier", "admin", "teacher", "super_admin"];
 const validEmail = (value) => /^\S+@\S+\.\S+$/.test(String(value || ""));
+const SECTION_ERROR = "Enter the student's section letter (A to Z), e.g. A for BSIT-1A.";
+const readSectionLetter = (value) => String(value ?? "").trim().toUpperCase();
+const validSectionLetter = (value) => /^[A-Z]$/.test(readSectionLetter(value));
 const validAcademics = ({ course, yearLevel, semester, schoolYear }) =>
   Boolean(String(course || "").trim() && Number.isInteger(Number(yearLevel)) && Number(yearLevel) >= 1 &&
     Number(yearLevel) <= 4 && ["1st Semester", "2nd Semester"].includes(semester) &&
     /^\d{4}-\d{4}$/.test(String(schoolYear || "")) &&
     Number(String(schoolYear).slice(5)) === Number(String(schoolYear).slice(0, 4)) + 1);
+
+// Roles that belong to a department: students through their course,
+// faculty (teachers) and admins through their own department field.
+const DEPARTMENT_ROLES = ["student", "teacher", "admin"];
+
+/** Filter for users of one role in one department. */
+const departmentFilter = async (role, department) => {
+  if (role === "student") {
+    const codes = (await allCourses()).filter((course) => course.department === department).map((course) => course.code);
+    return { course: { $in: codes.map(codePattern) } };
+  }
+  return { department };
+};
 
 // GET all users (excluding passwords)
 const getAllUsers = async (req, res) => {
@@ -48,9 +65,12 @@ const getAllUsers = async (req, res) => {
     // "Course not in list" only applies to students; asking for it together with
     // another role is a contradiction, so it matches nothing instead of silently
     // switching to students.
+    // Department (Students, Faculty and Admins only).
+    const department = DEPARTMENT_ROLES.includes(role) && DEPARTMENT_CODES.includes(req.query.department) ? req.query.department : "";
     const query = { ...base,
       ...(courseIssue ? await unlistedCourseFilter() : {}),
       ...(role ? { role: courseIssue && role !== "student" ? "__none__" : role } : {}) };
+    if (department) query.$and = [...(query.$and || []), await departmentFilter(role, department)];
     const paging = readPaging(req.query, { limit: 25 });
     let sort = readSort(req.query, ["name", "createdAt", "email", "role"], "createdAt", "desc");
     if (req.query.sort === "name") {
@@ -70,7 +90,26 @@ const getAllUsers = async (req, res) => {
     const roleCounts = Object.fromEntries(ALLOWED_ROLES.map((item) => [item, 0]));
     grouped.forEach((row) => { if (row._id in roleCounts) roleCounts[row._id] = row.count; });
     roleCounts.all = grouped.reduce((sum, row) => sum + row.count, 0);
-    res.json({ ...result, meta: { ...result.meta, roleCounts } });
+
+    // Per-department totals for the chosen role, for the department buttons.
+    let departmentCounts;
+    if (DEPARTMENT_ROLES.includes(role)) {
+      departmentCounts = Object.fromEntries(DEPARTMENT_CODES.map((code) => [code, 0]));
+      const match = { ...base, role, ...(courseIssue ? await unlistedCourseFilter() : {}) };
+      if (role === "student") {
+        const byCourse = await User.aggregate([{ $match: match }, { $group: { _id: "$course", count: { $sum: 1 } } }]);
+        const courseDepartment = new Map((await allCourses()).map((course) => [normalizeCode(course.code), course.department]));
+        byCourse.forEach((row) => {
+          const code = courseDepartment.get(normalizeCode(row._id));
+          if (code in departmentCounts) departmentCounts[code] += row.count;
+        });
+      } else {
+        (await User.aggregate([{ $match: match }, { $group: { _id: "$department", count: { $sum: 1 } } }]))
+          .forEach((row) => { if (row._id in departmentCounts) departmentCounts[row._id] = row.count; });
+      }
+      departmentCounts.all = roleCounts[role];
+    }
+    res.json({ ...result, meta: { ...result.meta, roleCounts, departmentCounts } });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -237,6 +276,7 @@ const createUser = async (req, res) => {
     const nameError = nameProblem(nameParts);
     if (nameError) return res.status(400).json({ message: nameError });
     if (role !== "student" && !studentId) return res.status(400).json({ message: "Employee ID is required." });
+    if (role === "student" && !validSectionLetter(req.body.section)) return res.status(400).json({ message: SECTION_ERROR });
     if (role === "student" && !validStudentId(studentId)) {
       return res.status(400).json({ message: "Enter the Student ID in the format 12-3456-789." });
     }
@@ -287,6 +327,7 @@ const createUser = async (req, res) => {
       course: safeRole === "student" ? course.trim() : undefined,
       department: safeRole === "admin" || (safeRole === "teacher" && req.body.department) ? req.body.department : undefined,
       yearLevel: safeRole === "student" ? Number(yearLevel) : undefined,
+      section: safeRole === "student" ? readSectionLetter(req.body.section) : undefined,
       semester: safeRole === "student" ? semester.trim() : undefined,
       schoolYear: safeRole === "student" ? schoolYear.trim() : undefined,
       isActive: true,
@@ -420,10 +461,14 @@ const updateUser = async (req, res) => {
       }
       if (course !== undefined) user.course = course.trim();
       if (yearLevel !== undefined) user.yearLevel = Number(yearLevel);
+      if (req.body.section !== undefined) {
+        if (!validSectionLetter(req.body.section)) return res.status(400).json({ message: SECTION_ERROR });
+        user.section = readSectionLetter(req.body.section);
+      }
       if (semester !== undefined) user.semester = semester.trim();
       if (schoolYear !== undefined) user.schoolYear = schoolYear.trim();
     } else if (role && role !== "student") {
-      user.course = undefined; user.yearLevel = undefined; user.semester = undefined; user.schoolYear = undefined;
+      user.course = undefined; user.yearLevel = undefined; user.section = undefined; user.semester = undefined; user.schoolYear = undefined;
     }
     if (password && password.trim() !== "") {
       user.password = await bcrypt.hash(password, 10);

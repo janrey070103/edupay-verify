@@ -18,8 +18,9 @@ export default function PaymentDetailsModal({ isOpen, onClose, payment }) {
     ["Transaction date", datePH(payment.receiptDate || payment.createdAt)],
     ["Reference number", payment.referenceNumber || payment.invoiceNumber || "—"],
     ["Exam coverage", payment.examCoverage || "—"],
-    ["Cashier verified at", datePH(payment.approvedAt)],
-    ["Cashier ID", payment.approvedBy || "—"],
+    ["Verified at", datePH(payment.approvedAt)],
+    // The cashier's name and employee ID (never the internal database ID).
+    ["Verified by", payment.approvedByName || (payment.approvedBy ? "Cashier" : "—")],
   ];
   return <Modal isOpen={isOpen} onClose={onClose} title="Payment Details">
     <div className="space-y-4">

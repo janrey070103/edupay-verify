@@ -1,10 +1,11 @@
-// How a student paid before uploading the receipt. Keep in sync with
-// server/config/paymentChannels.js (the server validates the key).
+// How a payment was made: read from the receipt by the automatic check (the
+// student does not choose it). Keep in sync with server/config/paymentChannels.js.
 export const PAYMENT_CHANNELS = [
+  { value: "sti", label: "STI West Negros University (official receipt)", short: "STI", hint: "Paid at the school" },
+  { value: "bank", label: "Bank transfer", short: "Bank", hint: "Bank deposit or transfer" },
   { value: "palawan", label: "Palawan Express", short: "Palawan", hint: "Pera Padala branch payment" },
   { value: "mlhuillier", label: "M Lhuillier", short: "M Lhuillier", hint: "Kwarta Padala branch payment" },
-  { value: "online", label: "Online (GCash / Maya / online banking)", short: "Online", hint: "E-wallet or app transfer" },
-  { value: "bank", label: "Bank deposit / transfer", short: "Bank", hint: "Over-the-counter deposit or bank transfer" },
+  { value: "online", label: "Online payment (online receipt)", short: "Online", hint: "GCash, Maya or online banking" },
 ];
 
 export const channelLabel = (value) => PAYMENT_CHANNELS.find((item) => item.value === value)?.label || "—";

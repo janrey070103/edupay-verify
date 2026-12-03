@@ -50,3 +50,41 @@ test("a teacher sees only their own section's room and name", () => {
   assert.deepEqual(examProctorIds(exam), ["t1", "t2"]);
   assert.equal(forTeacher({ ...exam, sections: [] }, "t1").room, "Main", "exams without sections are unchanged");
 });
+
+test("a teacher can proctor at most 10 subjects in one exam term", async (t) => {
+  const { proctorLoadProblem } = require("../services/examSections");
+  const original = Exam.find;
+  t.after(() => { Exam.find = original; });
+  let query;
+  const tenExams = Array.from({ length: 10 }, (_, i) => (i % 2 ? { proctorId: "t1" } : { sections: [{ name: `X-1${i}`, proctorId: "t1" }] }));
+  Exam.find = (q) => { query = q; return { select: () => ({ lean: async () => tenExams }) }; };
+  const names = new Map([["t1", { name: "Ana Cruz" }]]);
+  const exam = { examDate: new Date("2026-11-20T00:00:00+08:00"), examType: "PreFinal" };
+  assert.match(await proctorLoadProblem(["t1"], names, exam), /Ana Cruz already proctors 10 subjects this PreFinal term/);
+  assert.equal(query.examType, "PreFinal", "counted per term");
+  assert.deepEqual(query.status, { $ne: "Cancelled" });
+  Exam.find = () => ({ select: () => ({ lean: async () => tenExams.slice(0, 9) }) });
+  assert.equal(await proctorLoadProblem(["t1"], names, exam), "", "9 subjects: one more is allowed");
+});
+
+test("students of the course and year are told about a new exam (Exams notifications)", async (t) => {
+  const Notification = require("../Models/Notification");
+  const { notifyStudentsOfExam } = require("../services/examSections");
+  const originals = { find: User.find, insert: Notification.insertMany };
+  t.after(() => { User.find = originals.find; Notification.insertMany = originals.insert; });
+  let query; let sent = [];
+  User.find = (q) => { query = q; return { select: () => ({ lean: async () => [{ studentId: "12-3456-789", name: "Juan Santos" }] }) }; };
+  Notification.insertMany = async (docs) => { sent = docs; return docs; };
+  const exam = { course: "BSIT", courseYear: 1, subject: "Computer Programming", subjectCode: "CC101", examType: "PreFinal",
+    examDate: new Date("2026-11-20T00:00:00+08:00"), startTime: "09:00", endTime: "11:00", schedule: "9:00 AM – 11:00 AM",
+    sections: [{ name: "BSIT-1A", room: "Room 201" }, { name: "BSIT-1B", room: "Room 202" }] };
+  assert.equal(await notifyStudentsOfExam(exam, "scheduled"), 1);
+  assert.equal(query.yearLevel, 1);
+  assert.equal(query.verificationStatus, "verified");
+  assert.ok(query.course.test("BSIT"));
+  assert.equal(sent[0].title, "Upcoming Exam");
+  assert.equal(sent[0].recipientRole, "student");
+  assert.match(sent[0].message, /Computer Programming \(CC101\), Pre-Finals exam on Fri, Nov 20, 2026, 9:00 AM – 11:00 AM\. Rooms by section: BSIT-1A \(Room 201\), BSIT-1B \(Room 202\)\./);
+  await notifyStudentsOfExam(exam, "cancelled");
+  assert.equal(sent[0].title, "Exam Cancelled");
+});

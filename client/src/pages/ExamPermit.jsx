@@ -14,7 +14,9 @@ import {
   IconShieldX,
   IconQrCode,
   IconLoader,
+  IconFile,
 } from "../components/icons/Icons";
+import { makePermitPdf } from "../utils/permitPdf";
 
 const EXAM_PERIODS = [
   { key: "prelim", label: "Prelim", apiValue: "Prelim" },
@@ -292,6 +294,21 @@ const ExamPermit = () => {
                     Shown {generatedAt.toLocaleString("en-PH", { timeZone: "Asia/Manila", dateStyle: "medium", timeStyle: "short" })}
                   </p>
                 )}
+              </div>
+            )}
+
+            {!qrLoading && !qrError && qrData && (
+              <div className="grid grid-cols-2 gap-2">
+                {[["print", "Print permit"], ["download", "Save as PDF"]].map(([mode, label]) => (
+                  <button key={mode} type="button"
+                    onClick={() => makePermitPdf({ mode, student: user || {},
+                      permit: { term: openPeriod?.label || "", qr: qrData, permitId: openPermitDoc?._id,
+                        validText: qrWindow?.state === "anytime" ? "Any time" : windowRange(qrWindow) || "" } })}
+                    className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-sm font-bold ${mode === "print"
+                      ? "bg-sti-blue text-white hover:opacity-90" : "border border-gray-200 bg-white text-gray-700 hover:bg-gray-50"}`}>
+                    <IconFile className="h-4 w-4" /> {label}
+                  </button>
+                ))}
               </div>
             )}
 

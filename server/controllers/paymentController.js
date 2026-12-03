@@ -1,6 +1,10 @@
 const crypto = require("crypto");
 const mongoose = require("mongoose");
 const { analyzeReceipt } = require("../services/ocr/receiptAnalyzer");
+const { decidePayment } = require("../services/paymentDecision");
+const { amountDue, applyPayment, openLedger } = require("../services/tuition");
+const { currentLedger } = require("../services/ledgerStore");
+const { saveDraft, takeDraft } = require("../services/receiptDrafts");
 const { referenceKey } = require("../services/ocr/receiptParser");
 const Payment = require("../Models/Payments");
 const ExamPermit = require("../Models/ExamPermit");
@@ -8,11 +12,10 @@ const User = require("../Models/User");
 const Notification = require("../Models/Notification");
 const Ledger = require("../Models/Ledger");
 const { paginate, readDateRange, readPaging, readSort } = require("../utils/pagination");
-const { CHANNEL_KEYS, PAYMENT_CHANNELS, channelFilter } = require("../config/paymentChannels");
+const { CHANNEL_KEYS, channelFilter } = require("../config/paymentChannels");
 
 const TERMS = ["Prelim", "Midterm", "PreFinal", "Final"];
 const COVERAGE_FIELD = { Prelim: "prelim", Midterm: "midterm", PreFinal: "preFinal", Final: "final" };
-const validAmount = (amount) => Number.isFinite(Number(amount)) && Number(amount) > 0;
 const peso = (amount) => new Intl.NumberFormat("en-PH", {
   style: "currency", currency: "PHP",
 }).format(amount);
@@ -29,19 +32,34 @@ const sendError = (res, error) => {
 
 /** Throws a 409 when the student's tuition is already fully paid. */
 const refuseIfFullyPaid = async (studentId, session, message) => {
-  const ledger = await Ledger.findOne({ studentId }).session(session);
+  const ledger = await currentLedger(studentId, { session });
   if (ledger && (ledger.fullyPaid || !(Number(ledger.remainingBalance) > 0))) {
     const conflict = new Error(message); conflict.status = 409; throw conflict;
   }
+};
+
+/** Each approved payment shows who approved it: the cashier's name and employee ID. */
+const withApprovers = async (rows) => {
+  const ids = [...new Set(rows.map((row) => row.approvedBy).filter((id) => mongoose.isValidObjectId(id)))];
+  const people = ids.length ? new Map((await User.find({ _id: { $in: ids } }).select("name studentId").lean())
+    .map((user) => [String(user._id), user])) : new Map();
+  return rows.map((row) => {
+    if (row.approvedBy === "automatic") return { ...row, approvedByName: "Automatic check" };
+    const person = people.get(String(row.approvedBy));
+    return person ? { ...row, approvedByName: person.studentId ? `${person.name} (${person.studentId})` : person.name } : row;
+  });
 };
 
 /** Each payment row gets the student's current account: paid, balance, cleared terms. */
 const withAccounts = async (rows) => {
   const ids = [...new Set(rows.map((row) => row.studentId).filter(Boolean))];
   if (!ids.length) return rows;
-  const ledgers = new Map((await Ledger.find({ studentId: { $in: ids } }).lean()).map((ledger) => [ledger.studentId, ledger]));
+  const [ledgerList, students] = await Promise.all([Ledger.find({ studentId: { $in: ids } }).lean(),
+    User.find({ studentId: { $in: ids }, role: "student" }).select("studentId yearLevel course tuition").lean()]);
+  const ledgers = new Map(ledgerList.map((ledger) => [ledger.studentId, ledger]));
+  const people = new Map(students.map((student) => [student.studentId, student]));
   return rows.map((row) => {
-    const ledger = ledgers.get(row.studentId) || new Ledger({ studentId: row.studentId }).toObject();
+    const ledger = ledgers.get(row.studentId) || openLedger({ studentId: row.studentId, ...people.get(row.studentId) });
     return { ...row, account: { totalTuition: ledger.totalTuition, paidAmount: ledger.paidAmount,
       remainingBalance: ledger.remainingBalance, fullyPaid: Boolean(ledger.fullyPaid),
       terms: { Prelim: Boolean(ledger.prelim), Midterm: Boolean(ledger.midterm), PreFinal: Boolean(ledger.preFinal), Final: Boolean(ledger.final) } } };
@@ -49,21 +67,19 @@ const withAccounts = async (rows) => {
 };
 
 const updateLedgerAndPermits = async (payment, session) => {
-  let ledger = await Ledger.findOne({ studentId: payment.studentId }).session(session);
+  // This semester's ledger (a new semester starts a new one, with the old balance or credit).
+  let ledger = await currentLedger(payment.studentId, { session });
   if (!ledger) {
-    ledger = new Ledger({ studentId: payment.studentId });
+    // A first payment opens the ledger: the student's tuition with the down payment already paid.
+    const student = await User.findOne({ studentId: payment.studentId, role: "student" }).select("studentId tuition").lean().session(session);
+    ledger = new Ledger(openLedger({ ...student, studentId: payment.studentId }));
   }
-  ledger.paidAmount += Number(payment.amount);
-  ledger.remainingBalance = Math.max(0, ledger.totalTuition - ledger.paidAmount);
-  ledger.fullyPaid = ledger.remainingBalance === 0;
-  if (ledger.fullyPaid) TERMS.forEach((term) => { ledger[COVERAGE_FIELD[term]] = true; });
-  if (payment.examCoverage) ledger[COVERAGE_FIELD[payment.examCoverage]] = true;
+  // The term paid for is cleared; extra money carries to the next terms.
+  const newlyCleared = applyPayment(ledger, payment.amount, payment.examCoverage);
   await ledger.save({ session });
 
-  // Full payment already grants all four ledger flags in the existing policy.
-  // Reconcile permits with those flags so a valid ledger check has a usable QR.
-  const coveredTerms = ledger.fullyPaid ? TERMS : payment.examCoverage ? [payment.examCoverage] : [];
-  for (const examType of coveredTerms) {
+  // Every term this payment cleared gets a valid exam permit.
+  for (const examType of newlyCleared) {
     await ExamPermit.findOneAndUpdate(
       { studentId: payment.studentId, examType },
       { $set: { studentName: payment.studentName, paymentId: payment._id, permitStatus: "Valid" },
@@ -73,105 +89,164 @@ const updateLedgerAndPermits = async (payment, session) => {
   }
 };
 
+/**
+ * Approves an uploaded receipt without a cashier: same steps as a cashier
+ * approval (ledger, permits, student notification) in one transaction.
+ * Returns the approved payment, or null when it could not be approved.
+ */
+const approveAutomatically = async (paymentId, amount) => {
+  const session = await mongoose.startSession();
+  try {
+    let approved = null;
+    await session.withTransaction(async () => {
+      const payment = await Payment.findOneAndUpdate(
+        { _id: paymentId, status: "Pending" },
+        { $set: { status: "Approved", amount, amountStatus: "Confirmed automatically",
+          approvedBy: "automatic", approvedAt: new Date() } },
+        { returnDocument: "after", session, runValidators: true });
+      if (!payment) return;
+      await refuseIfFullyPaid(payment.studentId, session, "Already fully paid.");
+      await updateLedgerAndPermits(payment, session);
+      await Notification.create([{ studentId: payment.studentId, studentName: payment.studentName,
+        recipientRole: "student", title: "Payment Approved",
+        message: `Your payment of ${peso(amount)} for ${payment.paymentDescription || "payment"} was verified and approved automatically.` }], { session });
+      approved = payment;
+    });
+    return approved;
+  } catch (error) {
+    console.error("Automatic approval failed:", error.message);
+    return null;
+  } finally { await session.endSession(); }
+};
+
+/**
+ * Checks the payment choice and the student's ledger. Returns
+ * { account, isFullTuition, examCoverage, due, remaining } or sends an error.
+ */
+const paymentContext = async (req, res) => {
+  const account = await User.findById(req.user.id);
+  if (!account || account.role !== "student") { res.status(403).json({ message: "Only students can submit receipts." }); return null; }
+  const examCoverage = req.body.examCoverage;
+  const isFullTuition = req.body.paymentType === "Full Tuition";
+  if (isFullTuition) {
+    if (examCoverage) { res.status(400).json({ message: "A full tuition payment does not select an exam term." }); return null; }
+  } else if (!TERMS.includes(examCoverage)) {
+    res.status(400).json({ message: "Select the examination term you are paying for." }); return null;
+  }
+  // Nothing can be paid once the tuition is fully paid, and a cleared term cannot be paid again.
+  const doc = await currentLedger(account.studentId, { student: account });
+  const ledger = (doc?.toObject ? doc.toObject() : doc) || openLedger(account);
+  const remaining = Number(ledger.remainingBalance);
+  if (ledger.fullyPaid || !(remaining > 0)) {
+    res.status(409).json({ message: "Your tuition is already fully paid. No more payments are needed." }); return null;
+  }
+  if (!isFullTuition && ledger[COVERAGE_FIELD[examCoverage]]) {
+    res.status(409).json({ message: `You are already cleared for ${examCoverage}. Choose a term you have not paid yet.` }); return null;
+  }
+  return { account, isFullTuition, examCoverage, due: amountDue(ledger, { fullTuition: isFullTuition }), remaining };
+};
+
+const nameOf = (account) => ({ firstName: account.firstName || String(account.name || "").split(" ")[0],
+  lastName: account.lastName || String(account.name || "").split(" ").slice(-1)[0] });
+
+/** What the receipt shows, for the student to see before submitting. */
+const readingSummary = (ocr) => ({
+  amount: ocr.paidAmount ?? null,
+  reference: ocr.reference?.value || null,
+  paymentChannel: CHANNEL_KEYS.includes(ocr.detectedChannel) ? ocr.detectedChannel : null,
+  receiptDate: ocr.receiptDate || null,
+  readable: ocr.status === "read",
+});
+
+// POST /api/payments/read: read the receipt and show what was found.
+const readReceipt = async (req, res) => {
+  try {
+    const context = await paymentContext(req, res);
+    if (!context) return undefined;
+    if (!req.file?.path) return res.status(400).json({ message: "Please upload your payment receipt." });
+    const { account, due, remaining } = context;
+    const ocr = await analyzeReceipt(req.file.path, { amount: due, studentId: account.studentId, name: nameOf(account) },
+      { schoolYear: account.schoolYear });
+    const draftId = saveDraft(req.user.id, { receiptImage: req.file.path, ocr });
+    return res.json({ draftId, due, remaining, ...readingSummary(ocr) });
+  } catch (error) { return sendError(res, error); }
+};
+
+// POST /api/payments: submit a receipt (a reading from /read, or a new upload).
+// The amount and reference come from the receipt; the decision is automatic.
 const createPayment = async (req, res) => {
   try {
-    const account = await User.findById(req.user.id);
-    if (!account || account.role !== "student") return res.status(403).json({ message: "Only students can submit receipts." });
-    if (!req.file?.path) return res.status(400).json({ message: "Please upload your payment receipt." });
-    const examCoverage = req.body.examCoverage;
-    const paymentChannel = String(req.body.paymentChannel || "");
-    if (!CHANNEL_KEYS.includes(paymentChannel)) {
-      return res.status(400).json({ message: "Select how you paid (Palawan, M Lhuillier, online, or bank)." });
+    const context = await paymentContext(req, res);
+    if (!context) return undefined;
+    const { account, isFullTuition, examCoverage, due, remaining } = context;
+    if (isFullTuition && await Payment.exists({ studentId: account.studentId, paymentType: "Full Tuition", status: { $in: ["Pending", "Need Review"] } })) {
+      return res.status(409).json({ message: "You already have a full tuition payment being processed." });
     }
-    const isFullTuition = req.body.paymentType === "Full Tuition";
-    if (isFullTuition) {
-      if (examCoverage || req.body.paymentDescription !== "Full Tuition Payment") {
-        return res.status(400).json({ message: "A full tuition payment does not select an exam term." });
-      }
-    } else if (!TERMS.includes(examCoverage) || req.body.paymentDescription !== `Tuition - ${examCoverage}`) {
-      return res.status(400).json({ message: "Select a valid tuition payment description." });
+
+    const draft = req.body.draftId ? takeDraft(req.body.draftId, req.user.id) : null;
+    let receiptImage; let ocr;
+    if (draft) ({ receiptImage, ocr } = draft);
+    else if (req.file?.path) {
+      receiptImage = req.file.path;
+      ocr = await analyzeReceipt(receiptImage, { amount: due, studentId: account.studentId, name: nameOf(account) },
+        { schoolYear: account.schoolYear });
+    } else {
+      return res.status(400).json({ message: req.body.draftId
+        ? "Your receipt reading expired. Choose the receipt again." : "Please upload your payment receipt." });
     }
-    // Nothing can be paid once the tuition is fully paid, and a cleared term
-    // cannot be paid again.
-    const currentLedger = await Ledger.findOne({ studentId: account.studentId }).lean();
-    const remainingBalance = currentLedger ? Number(currentLedger.remainingBalance) : Number(new Ledger().remainingBalance);
-    if (currentLedger?.fullyPaid || !(remainingBalance > 0)) {
-      return res.status(409).json({ message: "Your tuition is already fully paid. No more payments are needed." });
-    }
-    if (!isFullTuition && currentLedger?.[COVERAGE_FIELD[examCoverage]]) {
-      return res.status(409).json({ message: `You are already cleared for ${examCoverage}. Choose a term you have not paid yet.` });
-    }
-    // Full tuition: one waiting at a time.
-    if (isFullTuition) {
-      if (await Payment.exists({ studentId: account.studentId, paymentType: "Full Tuition", status: { $in: ["Pending", "Need Review"] } })) {
-        return res.status(409).json({ message: "You already have a full tuition payment waiting for cashier review." });
-      }
-    }
-    // The student states the amount sent and the receipt's reference; the OCR
-    // then confirms them against the image (it does not have to guess).
-    const claimedAmount = Math.round(Number(req.body.claimedAmount) * 100) / 100;
-    if (!Number.isFinite(claimedAmount) || claimedAmount <= 0 || claimedAmount > 1000000) {
-      return res.status(400).json({ message: "Enter the amount you sent to the school (excluding any service fee)." });
-    }
-    const referenceNumber = String(req.body.referenceNumber || "").replace(/\s+/g, " ").trim().slice(0, 40);
+
+    // The reference printed on the receipt; a reference already used is rejected.
+    const referenceNumber = String(ocr.reference?.value || "").replace(/\s+/g, " ").trim().slice(0, 40);
     const refKey = referenceKey(referenceNumber);
-    if (refKey.length < 4) {
-      return res.status(400).json({ message: "Enter the reference or transaction number printed on your receipt." });
+    if (refKey.length >= 4) {
+      const earlier = await Payment.find({ referenceKey: refKey, status: { $ne: "Rejected" } })
+        .select("studentId createdAt status").sort({ createdAt: 1 }).limit(3).lean();
+      if (earlier.length) {
+        const other = earlier.find((item) => item.studentId !== account.studentId);
+        const first = earlier[0];
+        ocr.flags = [{ code: "duplicate_reference", severity: "warning",
+          message: other
+            ? `Reference ${referenceNumber} was already used by another student (${other.studentId}) on ${new Date(other.createdAt).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })}.`
+            : `You already submitted reference ${referenceNumber} on ${new Date(first.createdAt).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })} (${first.status}).` },
+        ...(ocr.flags || []).filter((flag) => flag.code !== "duplicate_reference")];
+      }
     }
 
-    const ocr = await analyzeReceipt(req.file.path,
-      { amount: claimedAmount, reference: referenceNumber, studentId: account.studentId, channel: paymentChannel },
-      { schoolYear: account.schoolYear });
-
-    // Possible duplicate receipt: the same reference on another payment that was
-    // not rejected (re-uploading after a rejection is normal). Flag, never block.
-    const earlier = await Payment.find({ referenceKey: refKey, status: { $ne: "Rejected" } })
-      .select("studentId createdAt status").sort({ createdAt: 1 }).limit(3).lean();
-    if (earlier.length) {
-      const other = earlier.find((item) => item.studentId !== account.studentId);
-      const first = earlier[0];
-      ocr.flags = [{ code: "duplicate_reference", severity: "warning",
-        message: other
-          ? `Reference ${referenceNumber} was already used by another student (${other.studentId}) on ${new Date(other.createdAt).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })}.`
-          : `This student already submitted reference ${referenceNumber} on ${new Date(first.createdAt).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })} (${first.status}).` },
-      ...(ocr.flags || [])];
-    }
-
-    // A full tuition payment should equal the remaining balance; warn the cashier otherwise.
-    if (isFullTuition && Math.abs(claimedAmount - remainingBalance) >= 0.5) {
-      ocr.flags = [...(ocr.flags || []), { code: "full_tuition_amount", severity: "warning",
-        message: claimedAmount < remainingBalance
-          ? `Marked as a full tuition payment, but ${peso(claimedAmount)} is less than the remaining balance of ${peso(remainingBalance)}. Approving it will not clear all terms.`
-          : `Marked as a full tuition payment, but ${peso(claimedAmount)} is more than the remaining balance of ${peso(remainingBalance)}.` }];
-    }
-
-    const verified = ocr.amount?.status === "matched";
+    const paymentChannel = CHANNEL_KEYS.includes(ocr.detectedChannel) ? ocr.detectedChannel : undefined;
+    const auto = decidePayment(ocr, due, remaining);
     const payment = await Payment.create({
       studentId: account.studentId,
       studentName: account.name,
-      invoiceNumber: referenceNumber,
-      referenceNumber,
-      referenceKey: refKey,
-      claimedAmount,
-      // Pre-filled for the cashier; the cashier confirms the real amount on approval.
-      amount: claimedAmount,
-      amountStatus: verified ? "Detected" : "Needs Review",
-      ocrAmount: ocr.detectedAmount?.amount ?? undefined,
+      invoiceNumber: referenceNumber || undefined,
+      referenceNumber: referenceNumber || undefined,
+      referenceKey: refKey.length >= 4 ? refKey : undefined,
+      amount: auto.amount ?? due,
+      amountStatus: ocr.paidAmount != null ? "Detected" : "Needs Review",
+      ocrAmount: ocr.paidAmount ?? undefined,
       ocr,
       paymentDescription: isFullTuition ? "Full Tuition Payment" : `Tuition - ${examCoverage}`,
       paymentType: isFullTuition ? "Full Tuition" : "Term",
       paymentChannel,
       examCoverage: isFullTuition ? undefined : examCoverage,
-      receiptImage: req.file.path,
+      receiptImage,
       receiptDate: ocr.receiptDate ? new Date(ocr.receiptDate) : undefined,
       status: "Pending",
+      autoDecision: { decision: auto.decision, reasons: auto.reasons, amountDue: due, decidedAt: new Date() },
     });
-    const flagCount = (ocr.flags || []).length;
+
+    if (auto.decision === "approve") {
+      const approved = await approveAutomatically(payment._id, auto.amount);
+      if (approved) return res.status(201).json(approved);
+      auto.reasons = ["The payment could not be applied to your account (it may already be fully paid)."];
+    }
+    const remarks = `Rejected automatically: ${auto.reasons.join(" ")} If you believe this is a mistake, upload a clearer photo of the original receipt or contact the cashier.`;
+    const rejected = await Payment.findOneAndUpdate({ _id: payment._id, status: "Pending" },
+      { $set: { status: "Rejected", remarks, rejectionReason: "other",
+        autoDecision: { decision: "reject", reasons: auto.reasons, amountDue: due, decidedAt: new Date() } } },
+      { returnDocument: "after" });
     await Notification.create({ studentId: account.studentId, studentName: account.name,
-      recipientRole: "cashier", title: "New Receipt Submitted", link: `/verify-payments?review=${payment._id}`,
-      message: `${account.studentId} - ${account.name} submitted a receipt for review (paid via ${PAYMENT_CHANNELS[paymentChannel]})`
-        + `${flagCount ? ` · ${flagCount} warning${flagCount === 1 ? "" : "s"} to check` : ""}.` });
-    return res.status(201).json(payment);
+      recipientRole: "student", title: "Payment Rejected", message: remarks });
+    return res.status(201).json(rejected || payment);
   } catch (error) { return sendError(res, error); }
 };
 
@@ -217,6 +292,7 @@ const getPayments = async (req, res) => {
     const result = await paginate(Payment, query, paging, sort);
     // Cashiers see whether each student is already fully paid.
     if (req.user.role !== "student") result.data = await withAccounts(result.data);
+    result.data = await withApprovers(result.data);
     return res.json(result);
   } catch (error) { return sendError(res, error); }
 };
@@ -271,123 +347,8 @@ const getPaymentSummary = async (req, res) => {
   } catch (error) { return sendError(res, error); }
 };
 
-const approvePayment = async (req, res) => {
-  if (!validAmount(req.body.amount)) return res.status(400).json({ message: "Enter a verified payment amount greater than zero." });
-  const confirmedAmount = Number(req.body.amount);
-  const session = await mongoose.startSession();
-  try {
-    let approved;
-    await session.withTransaction(async () => {
-      const payment = await Payment.findOneAndUpdate(
-        { _id: req.params.id, status: { $in: ["Pending", "Need Review"] } },
-        { $set: { status: "Approved", amount: confirmedAmount, amountStatus: "Confirmed by Cashier",
-          approvedBy: req.user.id, approvedAt: new Date() } },
-        { returnDocument: "after", session, runValidators: true }
-      );
-      if (!payment) { const conflict = new Error("Only pending receipts can be approved."); conflict.status = 409; throw conflict; }
-      const student = await User.findOne({ studentId: payment.studentId, role: "student" }).session(session);
-      if (!student || student.isActive === false || student.verificationStatus !== "verified") {
-        const conflict = new Error("Student account is not active and verified."); conflict.status = 409; throw conflict;
-      }
-      await refuseIfFullyPaid(payment.studentId, session, "This student is already fully paid. Reject this receipt instead.");
-      await updateLedgerAndPermits(payment, session);
-      await Notification.create([{ studentId: payment.studentId, studentName: payment.studentName,
-        recipientRole: "student", title: "Payment Approved",
-        message: `Your payment of ${peso(confirmedAmount)} for ${payment.paymentDescription || "payment"} has been approved.` }], { session });
-      approved = payment;
-    });
-    return res.json({ message: "Approved", payment: approved });
-  } catch (error) {
-    if (error.status) return res.status(error.status).json({ message: error.message });
-    return sendError(res, error);
-  } finally { await session.endSession(); }
-};
+// Receipts are approved or rejected automatically when uploaded (see
+// createPayment and services/paymentDecision.js); there is no manual review
+// and no cashier-recorded (direct) payment.
 
-const rejectPayment = async (req, res) => {
-  const remarks = String(req.body.remarks || "").trim();
-  if (!remarks) return res.status(400).json({ message: "Rejection remarks are required." });
-  const session = await mongoose.startSession();
-  try {
-    let rejected;
-    await session.withTransaction(async () => {
-      const payment = await Payment.findOneAndUpdate(
-        { _id: req.params.id, status: { $in: ["Pending", "Need Review"] } },
-        { $set: { status: "Rejected", remarks,
-          rejectionReason: req.body.rejectionReason || "other" } },
-        { returnDocument: "after", session, runValidators: true }
-      );
-      if (!payment) { const conflict = new Error("Only pending receipts can be rejected."); conflict.status = 409; throw conflict; }
-      await Notification.create([{ studentId: payment.studentId, studentName: payment.studentName,
-        recipientRole: "student", title: "Payment Rejected", message: remarks }], { session });
-      rejected = payment;
-    });
-    return res.json({ message: "Rejected", payment: rejected });
-  } catch (error) {
-    if (error.status) return res.status(error.status).json({ message: error.message });
-    return sendError(res, error);
-  } finally { await session.endSession(); }
-};
-
-const createDirectPayment = async (req, res) => {
-  const { studentId, amount, paymentDescription, examCoverage } = req.body;
-  if (!studentId || !validAmount(amount) || (examCoverage && !TERMS.includes(examCoverage))) {
-    return res.status(400).json({ message: "Select a student, valid amount, and valid exam coverage." });
-  }
-  const session = await mongoose.startSession();
-  try {
-    let payment;
-    await session.withTransaction(async () => {
-      const student = await User.findOne({ studentId, role: "student", isActive: { $ne: false } }).session(session);
-      if (!student || ["pending", "rejected"].includes(student.verificationStatus)) {
-        const missing = new Error("Verified student not found."); missing.status = 404; throw missing;
-      }
-      await refuseIfFullyPaid(studentId, session, "This student is already fully paid. No payment can be recorded.");
-      [payment] = await Payment.create([{ studentId, studentName: student.name, amount: Number(amount),
-        amountStatus: "Confirmed by Cashier", paymentDescription: paymentDescription || "Direct Payment",
-        examCoverage: examCoverage || undefined, status: "Approved", paymentMethod: "direct",
-        approvedBy: req.user.id, approvedAt: new Date() }], { session });
-      await updateLedgerAndPermits(payment, session);
-      await Notification.create([{ studentId, studentName: student.name, recipientRole: "student",
-        title: "Direct Payment Recorded",
-        message: `A direct payment of ₱${payment.amount} has been recorded by the cashier.` }], { session });
-    });
-    return res.status(201).json({ message: "Direct payment created successfully.", payment });
-  } catch (error) {
-    if (error.status) return res.status(error.status).json({ message: error.message });
-    return sendError(res, error);
-  } finally { await session.endSession(); }
-};
-
-// Cashier view of one student for the Direct Payment form: account status,
-// live ledger (balance and cleared terms), receipts still waiting for review,
-// and the latest payments, so the cashier never records a payment blind.
-const getStudentPaymentOverview = async (req, res) => {
-  try {
-    const studentId = String(req.params.studentId || "").trim();
-    const student = await User.findOne({ studentId, role: "student" })
-      .select("studentId name firstName middleName lastName email course yearLevel semester schoolYear isActive verificationStatus").lean();
-    if (!student) return res.status(404).json({ message: "Student not found." });
-    const [ledger, pendingReceipts, recentPayments] = await Promise.all([
-      Ledger.findOne({ studentId }).lean(),
-      Payment.countDocuments({ studentId, status: { $in: ["Pending", "Need Review"] } }),
-      Payment.find({ studentId }).sort({ createdAt: -1, _id: -1 }).limit(5)
-        .select("amount status examCoverage paymentDescription paymentMethod createdAt approvedAt").lean(),
-    ]);
-    const empty = new Ledger({ studentId }).toObject();
-    const view = ledger || empty;
-    return res.json({
-      student,
-      canPay: student.isActive !== false && student.verificationStatus === "verified" && !(view.fullyPaid || !(Number(view.remainingBalance) > 0)),
-      ledger: { totalTuition: view.totalTuition, paidAmount: view.paidAmount, remainingBalance: view.remainingBalance,
-        fullyPaid: view.fullyPaid, terms: { Prelim: view.prelim, Midterm: view.midterm, PreFinal: view.preFinal, Final: view.final },
-        exists: Boolean(ledger) },
-      pendingReceipts,
-      recentPayments,
-    });
-  } catch (error) { return sendError(res, error); }
-};
-
-module.exports = {
-  getStudentPaymentOverview,
-  createPayment, getPayments, getPaymentSummary, approvePayment, rejectPayment, createDirectPayment,
-};
+module.exports = { readReceipt, createPayment, getPayments, getPaymentSummary, approveAutomatically };

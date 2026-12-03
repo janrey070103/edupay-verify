@@ -36,10 +36,11 @@ test("dashboard card wording names the terms, amounts and waiting time", async (
   assert.match(peso(5000), /5,000/);
 });
 
-test("payment modes include M Lhuillier and summarise the review queue", async () => {
+test("payment modes: STI official receipt, bank, Palawan, M Lhuillier and online", async () => {
   const { PAYMENT_CHANNELS, channelShort, channelBreakdown } = await import("../src/utils/paymentChannels.js");
-  assert.deepEqual(PAYMENT_CHANNELS.map((item) => item.value), ["palawan", "mlhuillier", "online", "bank"]);
+  assert.deepEqual(PAYMENT_CHANNELS.map((item) => item.value), ["sti", "bank", "palawan", "mlhuillier", "online"]);
   assert.equal(channelShort("mlhuillier"), "M Lhuillier");
+  assert.equal(channelShort("sti"), "STI");
   assert.equal(channelBreakdown({ palawan: 2, mlhuillier: 1, unspecified: 3 }), "Palawan 2 · M Lhuillier 1 · Not specified 3");
   assert.equal(channelBreakdown({}), "");
 });
@@ -55,14 +56,15 @@ test("exam permit windows read as plain dates", async () => {
   assert.match(windowSummary({ state: "unknown" }), /ask the Admin/);
 });
 
-test("exam time: picked times become schedule text; manual text allowed", async () => {
-  const { to12h, scheduleFromTimes, examTimeProblem } = await import("../src/utils/examTime.js");
+test("exam time: every exam lasts 1 hour 30 minutes; the end time is automatic", async () => {
+  const { to12h, endTimeFor, scheduleFromTimes, examTimeProblem } = await import("../src/utils/examTime.js");
   assert.equal(to12h("00:15"), "12:15 AM");
   assert.equal(to12h("13:30"), "1:30 PM");
-  assert.equal(scheduleFromTimes("09:00", "11:00"), "9:00 AM – 11:00 AM");
-  assert.equal(examTimeProblem({ timeMode: "picker", startTime: "09:00", endTime: "11:00" }), null);
-  assert.match(examTimeProblem({ timeMode: "picker", startTime: "11:00", endTime: "09:00" }), /after the start/);
-  assert.match(examTimeProblem({ timeMode: "picker", startTime: "09:00" }), /start and end/);
-  assert.equal(examTimeProblem({ timeMode: "manual", schedule: "After lunch, TBA" }), null);
-  assert.match(examTimeProblem({ timeMode: "manual", schedule: " " }), /Type the exam time/);
+  assert.equal(endTimeFor("13:30"), "15:00", "1:30 PM -> 3:00 PM");
+  assert.equal(endTimeFor("09:45"), "11:15");
+  assert.equal(endTimeFor("23:00"), "", "must end the same day");
+  assert.equal(scheduleFromTimes("13:30", endTimeFor("13:30")), "1:30 PM – 3:00 PM");
+  assert.equal(examTimeProblem({ startTime: "13:30" }), null);
+  assert.match(examTimeProblem({ startTime: "" }), /start time/);
+  assert.match(examTimeProblem({ startTime: "23:00" }), /same day/);
 });

@@ -17,31 +17,9 @@ export const uploadPayment = async (formData) => {
   return res.data;
 };
 
-export const approvePayment = async (id, amount) => {
-  const res = await API.put(`/payments/approve/${id}`, { amount });
-  return res.data;
-};
 
-export const rejectPayment = async (id, remarks = "", rejectionReason = "other") => {
-  const res = await API.put(`/payments/reject/${id}`, {
-    remarks,
-    rejectionReason,
-  });
-  return res.data;
-};
-
-export const createDirectPayment = async (paymentData) => {
-  const res = await API.post("/payments/direct-payment", paymentData);
-  return res.data;
-};
-
-export const searchStudents = async (query) => {
-  const res = await API.get("/users/search", {
-    params: { query },
-  });
-  return res.data;
-};
-
-// Cashier: one student's balance, cleared terms and recent payments.
-export const getStudentPaymentOverview = async (studentId) =>
-  (await API.get(`/payments/student/${encodeURIComponent(studentId)}/overview`)).data;
+// Reads a receipt before it is submitted: returns the amount and reference found
+// on it and a draftId to submit that same reading.
+export const readReceipt = async (formData) => (await API.post("/payments/read", formData, {
+  headers: { "Content-Type": "multipart/form-data" },
+})).data;

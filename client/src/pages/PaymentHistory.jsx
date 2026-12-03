@@ -9,6 +9,11 @@ import DateRangeFilter from "../components/ui/DateRangeFilter";
 import PaymentDetailsModal from "../components/ui/PaymentDetailsModal";
 import usePaginated from "../hooks/usePaginated";
 import { IconInbox } from "../components/icons/Icons";
+import PdfButton from "../components/ui/PdfButton";
+import { fetchAllRows } from "../utils/pdfReport";
+import { downloadPaymentHistoryPdf } from "../utils/paymentHistoryPdf";
+import { getCurrentUser } from "../api/authApi";
+import { getMyLedger } from "../api/eligibilityApi";
 
 const peso = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" });
 
@@ -146,8 +151,16 @@ const PaymentHistory = () => {
       </div>
 
       <div className="mb-6 flex flex-wrap items-end gap-3 rounded-xl border border-gray-100 bg-white p-4 shadow-[0_2px_10px_rgba(0,0,0,0.04)]">
-        <SortSelect sort={sort} order={order} onChange={setSorting} label="Sort by date submitted" />
+        <SortSelect heading="Sort" sort={sort} order={order} onChange={setSorting} label="Sort by date submitted" />
         <DateRangeFilter label="Submitted" from={filters.from} to={filters.to} onChange={setDateRange} />
+        <PdfButton className="ml-auto" onExport={async () => {
+          // Every payment matching the filters (not just this page), with the account summary.
+          const params = { ...(filters.examCoverage ? { examCoverage: filters.examCoverage } : {}),
+            ...(filters.from ? { from: filters.from } : {}), ...(filters.to ? { to: filters.to } : {}), sort, order };
+          const [student, ledger, rows] = await Promise.all([getCurrentUser(), getMyLedger().catch(() => null), fetchAllRows(getPayments, params)]);
+          await downloadPaymentHistoryPdf({ student, ledger, payments: rows,
+            filters: { term: filters.examCoverage, from: filters.from, to: filters.to } });
+        }} />
       </div>
 
       <h2 className="mb-3 text-lg font-bold text-gray-800">

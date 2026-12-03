@@ -64,8 +64,17 @@ const tabParams = (tab) => (tab === "unread" ? { unread: "1" } : tab === "all" ?
 
 const Notifications = () => {
   // The Super Admin only receives account notifications, so the Payments and Exams tabs are hidden.
-  const [tabs] = useState(() => (localStorage.getItem("role") === "super_admin"
-    ? TABS.filter((item) => !["payments", "exams"].includes(item.key)) : TABS));
+  // Students: their account notice comes once, so there is no Accounts tab.
+  const [tabs] = useState(() => {
+    const role = localStorage.getItem("role");
+    if (role === "super_admin") return TABS.filter((item) => !["payments", "exams"].includes(item.key));
+    if (role === "student") return TABS.filter((item) => item.key !== "accounts");
+    // Cashiers only get payment notifications.
+    if (role === "cashier") return TABS.filter((item) => !["accounts", "exams"].includes(item.key));
+    // Admins and proctors (teachers): just All and Unread.
+    if (role === "admin" || role === "teacher") return TABS.filter((item) => ["all", "unread"].includes(item.key));
+    return TABS;
+  });
   const { showToast } = useToast();
   const navigate = useNavigate();
 

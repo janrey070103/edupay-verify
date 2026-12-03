@@ -2,7 +2,7 @@ const crypto = require("crypto");
 const QRCode = require("qrcode");
 const ExamPermit = require("../Models/ExamPermit");
 const User = require("../Models/User");
-const Ledger = require("../Models/Ledger");
+const { currentLedger } = require("../services/ledgerStore");
 const Payment = require("../Models/Payments");
 const mongoose = require("mongoose");
 const Notification = require("../Models/Notification");
@@ -29,8 +29,9 @@ const generateQR = async (req, res) => {
     let permit = await ExamPermit.findOne({ studentId, examType, permitStatus: "Valid" });
     if (!permit) {
       const existing = await ExamPermit.findOne({ studentId, examType });
-      if (existing?.permitStatus === "Revoked") return res.status(403).json({ message: "This exam permit has been revoked." });
-      const ledger = await Ledger.findOne({ studentId });
+      const ledger = await currentLedger(studentId);
+      // A permit from an earlier semester is revoked until this semester's term is paid.
+      if (existing?.permitStatus === "Revoked" && ledger?.[ledgerField[examType]]) return res.status(403).json({ message: "This exam permit has been revoked." });
       const approved = ledger?.[ledgerField[examType]] &&
         await Payment.findOne({ studentId, status: "Approved" }).sort({ approvedAt: -1 });
       if (approved) {
@@ -64,9 +65,11 @@ const getStudentPermits = async (req, res) => {
 
 const timePH = (value) => new Date(value).toLocaleTimeString("en-PH", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit" });
 const yearLabel = (n) => `${({ 1: "1st", 2: "2nd", 3: "3rd" })[Number(n)] || `${n}th`}-year`;
-const examSummary = (exam) => ({
+// What the proctor sees after a scan: the exact exam (subject, term, date,
+// time, section). The room is not shown.
+const examSummary = (exam, section) => ({
   examId: exam._id, subject: exam.subject, subjectCode: exam.subjectCode, examType: exam.examType,
-  course: exam.course || null, courseYear: exam.courseYear || null, room: exam.room || null,
+  course: exam.course || null, courseYear: exam.courseYear || null, section: section?.name || exam.courseSection || null,
   schedule: exam.schedule, startTime: exam.startTime || null, endTime: exam.endTime || null, examDate: exam.examDate,
 });
 
@@ -99,7 +102,7 @@ const scanPermit = async (req, res) => {
       return res.status(403).json({ message: `This is a ${permit.examType} permit; ${exam.subjectCode} is a ${exam.examType} exam.` });
     }
     const student = await User.findOne({ studentId: permit.studentId, role: "student" })
-      .select("name studentId course yearLevel semester schoolYear isActive verificationStatus");
+      .select("name studentId course yearLevel section semester schoolYear isActive verificationStatus");
     if (!student || student.isActive === false || student.verificationStatus !== "verified") {
       return res.status(403).json({ message: "Student account is not active and verified." });
     }
@@ -112,6 +115,9 @@ const scanPermit = async (req, res) => {
     if (!exam.course) return res.status(409).json({ message: `${exam.subjectCode} has no course set. Ask the Admin to set its course before verifying permits.` });
     if (!studentCourse || studentCourse.code !== exam.course) {
       return res.status(403).json({ message: `${exam.subjectCode} is for ${exam.course} students; ${student.studentId} is enrolled in ${studentCourse?.code || student.course || "an unknown course"}.` });
+    }
+    if (mySection && student.section && String(mySection.name).slice(-1).toUpperCase() !== String(student.section).toUpperCase()) {
+      return res.status(403).json({ message: `${student.studentId} is in section ${exam.course}-${student.yearLevel || ""}${student.section}, not ${mySection.name}. Send the student to their own section's room.` });
     }
     if (exam.courseYear && Number(student.yearLevel) !== Number(exam.courseYear)) {
       return res.status(403).json({ message: `${exam.subjectCode} is for ${yearLabel(exam.courseYear)} students; ${student.studentId} is in ${student.yearLevel ? yearLabel(student.yearLevel) : "an unknown year"}.` });
@@ -133,20 +139,20 @@ const scanPermit = async (req, res) => {
       if (!earlier) return res.status(404).json({ message: "This exam permit is no longer valid." });
       return res.status(409).json({ locked: true,
         message: `Already verified for ${exam.subjectCode} at ${timePH(earlier.scannedAt)} by ${earlier.teacherName || "a proctor"}. This QR cannot be used again for this exam.`,
-        student: { name: student.name, studentId: student.studentId },
-        exam: examSummary(exam), verifiedAt: earlier.scannedAt, verifiedBy: { name: earlier.teacherName } });
+        student: { name: student.name, studentId: student.studentId, course: studentCourse.code, yearLevel: student.yearLevel, section: student.section || null },
+        exam: examSummary(exam, mySection), verifiedAt: earlier.scannedAt, verifiedBy: { name: earlier.teacherName } });
     }
 
     // Let the student see it right away.
     try {
       await Notification.create({ studentId: student.studentId, studentName: student.name, recipientRole: "student",
         title: "Exam Permit Verified", link: "/student-exams",
-        message: `${exam.subjectCode} – ${exam.subject} (${exam.examType})${exam.room ? `, Room ${exam.room}` : ""}: verified by ${teacherName} at ${timePH(verifiedAt)}.` });
+        message: `${exam.subjectCode} – ${exam.subject} (${exam.examType}): proctored by ${teacherName}, verified at ${timePH(verifiedAt)}.` });
     } catch { /* best effort */ }
 
     return res.json({ verificationStatus: "VERIFIED", scannedAt: verifiedAt, verifiedAt,
-      student: { name: student.name, studentId: student.studentId, course: studentCourse.code, yearLevel: student.yearLevel },
-      exam: examSummary(exam), examType: exam.examType, permitId: permit._id,
+      student: { name: student.name, studentId: student.studentId, course: studentCourse.code, yearLevel: student.yearLevel, section: student.section || null },
+      exam: examSummary(exam, mySection), examType: exam.examType, permitId: permit._id,
       scannedBy: { id: req.user.id, name: teacherName }, verifiedBy: { id: req.user.id, name: teacherName } });
   } catch (error) { return res.status(500).json({ message: error.message }); }
 };

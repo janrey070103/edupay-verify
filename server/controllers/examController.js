@@ -3,10 +3,11 @@ const User = require("../Models/User");
 const Notification = require("../Models/Notification");
 const { courseScope, inScope, ownsCourse } = require("../utils/adminScope");
 const { examScheduleProblem, examPeriodProblem, manilaMonthRange } = require("../config/examWindows");
-const { sectionName, readSections, resolveSectionProctors, examProctorIds, notifySectionChanges, notifyTeacher,
-  forTeacher, proctoredBy } = require("../services/examSections");
+const { proctorLoadProblem, sectionName, readSections, resolveSectionProctors, examProctorIds, notifySectionChanges, notifyTeacher,
+  forTeacher, proctoredBy, notifyStudentsOfExam } = require("../services/examSections");
 
-const EXAM_KINDS = ["Regular", "Special"];
+const { findSubject } = require("../config/subjects");
+const { rosterForExam } = require("../services/examRoster");
 const manilaDayKey = (value) => new Date(value).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
 
 /**
@@ -28,32 +29,39 @@ const regularExamDays = async (req, { examDate, examType }, excludeId) => {
 // Admin can assign one; everything else is limited to the Admin's department.
 const EXAM_SCOPE = { includeUnassigned: true };
 
-// Exam times: picked as 24-hour "HH:mm" (start before end), or none when the
-// schedule text was typed manually.
-const readTimes = (startTime, endTime) => {
-  const valid = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || ""));
-  if (!startTime && !endTime) return { ok: true, startTime: undefined, endTime: undefined };
-  if (!valid(startTime) || !valid(endTime) || endTime <= startTime) return { ok: false };
-  return { ok: true, startTime, endTime };
+// Every exam lasts exactly 1 hour 30 minutes: only the start time is chosen;
+// the end time and the schedule text ("1:30 PM – 3:00 PM") follow from it.
+const EXAM_MINUTES = 90;
+const hm = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+const to12h = (value) => { const [h, m] = value.split(":").map(Number); return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+const readTimes = (startTime) => {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(startTime || ""))) return { ok: false };
+  const [h, m] = startTime.split(":").map(Number);
+  const end = h * 60 + m + EXAM_MINUTES;
+  if (end >= 24 * 60) return { ok: false };
+  const endTime = hm(end);
+  return { ok: true, startTime, endTime, schedule: `${to12h(startTime)} – ${to12h(endTime)}` };
 };
-const TIME_ERROR = "Pick a valid start and end time (the end must be after the start).";
+const TIME_ERROR = "Pick the exam's start time (the exam lasts 1 hour 30 minutes and must end the same day).";
 
 const OUT_OF_SCOPE = "This exam belongs to another department.";
-// Every exam names its year level (1-4) and room capacity.
+// Every exam names its year level (1-4).
 const validYear = (value) => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 4;
-const validCapacity = (value) => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 1000;
 const YEAR_REQUIRED = "Choose the course year (1st to 4th Year).";
-const CAPACITY_REQUIRED = "Enter the capacity (number of students, at least 1).";
+/** The subject title for a code: from the subject list when the code is listed. */
+const subjectTitle = (code, typed) => findSubject(code)?.title || String(typed || "").trim();
 const COURSE_REQUIRED = "Choose a course from your department.";
 
 // Create exam
 const createExam = async (req, res) => {
   try {
-    const { examDate, examType, subject, subjectCode, schedule, capacity, courseYear, course } = req.body;
-    const examKind = req.body.examKind || "Regular";
-    if (!EXAM_KINDS.includes(examKind)) return res.status(400).json({ message: "Choose Regular or Special exam." });
-    const times = readTimes(req.body.startTime, req.body.endTime);
+    const { examDate, examType, subjectCode, courseYear, course } = req.body;
+    // Every exam is a regular exam (no special / make-up exams).
+    const examKind = "Regular";
+    const times = readTimes(req.body.startTime);
     if (!times.ok) return res.status(400).json({ message: TIME_ERROR });
+    const schedule = times.schedule;
+    const subject = subjectTitle(subjectCode, req.body.subject);
 
     // Every new exam belongs to a course of the Admin's own department.
     if (!await ownsCourse(req, course)) return res.status(400).json({ message: COURSE_REQUIRED });
@@ -86,12 +94,11 @@ const createExam = async (req, res) => {
     }
 
     if (!validYear(courseYear)) return res.status(400).json({ message: YEAR_REQUIRED });
-    if (!validCapacity(capacity)) return res.status(400).json({ message: CAPACITY_REQUIRED });
     // Every exam has its sections, each with its own room and proctor (e.g. BSIT-1A).
     const sectionInput = readSections(req.body.sections ?? [], { course, courseYear });
     if (sectionInput.error) return res.status(400).json({ message: sectionInput.error });
     const resolved = await resolveSectionProctors(sectionInput.sections,
-      { examDate: new Date(examDate), startTime: times.startTime, endTime: times.endTime });
+      { examDate: new Date(examDate), examType, startTime: times.startTime, endTime: times.endTime });
     if (resolved.error) return res.status(409).json({ message: resolved.error });
     const sections = resolved.sections;
 
@@ -105,12 +112,13 @@ const createExam = async (req, res) => {
       schedule,
       startTime: times.startTime,
       endTime: times.endTime,
-      capacity: Number(capacity),
       courseYear: Number(courseYear),
       sections,
       createdBy: req.user.id,
     });
     await notifySectionChanges(exam, []);
+    // Students of the course and year see it under Exams in their notifications.
+    await notifyStudentsOfExam(exam, "scheduled");
 
     res.status(201).json(exam);
   } catch (error) {
@@ -180,10 +188,13 @@ const getExamsForTeacher = async (req, res) => {
 const updateExam = async (req, res) => {
   try {
     const { id } = req.params;
-    const { examDate, examType, subject, subjectCode, schedule, room, capacity, status, courseYear, courseSection, course } = req.body;
-    const timesGiven = req.body.startTime !== undefined || req.body.endTime !== undefined;
-    const times = readTimes(req.body.startTime, req.body.endTime);
-    if (timesGiven && !times.ok) return res.status(400).json({ message: TIME_ERROR });
+    const { examDate, examType, subjectCode, room, status, courseYear, courseSection, course } = req.body;
+    const timesGiven = req.body.startTime !== undefined;
+    const times = timesGiven ? readTimes(req.body.startTime) : { ok: true };
+    if (!times.ok) return res.status(400).json({ message: TIME_ERROR });
+    const schedule = timesGiven ? times.schedule : undefined;
+    const subject = subjectCode !== undefined || req.body.subject !== undefined
+      ? subjectTitle(subjectCode ?? undefined, req.body.subject) : undefined;
 
     const exam = await Exam.findById(id);
 
@@ -191,6 +202,10 @@ const updateExam = async (req, res) => {
       return res.status(404).json({ message: "Exam not found." });
     }
     if (!await inScope(req, exam.course, EXAM_SCOPE)) return res.status(403).json({ message: OUT_OF_SCOPE });
+    // What students see: day, time and rooms. They are told only when one changes.
+    const studentView = (doc) => JSON.stringify([new Date(doc.examDate).toISOString().slice(0, 10), doc.startTime, doc.endTime, doc.schedule,
+      (doc.sections || []).map((section) => [section.name, section.room])]);
+    const shownBefore = studentView(exam);
 
     // Moving the date or time must not land in the past; changing the date or
     // term must keep the term matching the date's month. Other edits (room,
@@ -200,8 +215,8 @@ const updateExam = async (req, res) => {
     const dateChanged = Boolean(examDate) && dayOf(examDate) !== dayOf(exam.examDate);
     const typeChanged = Boolean(examType) && examType !== exam.examType;
     const timeChanged = timesGiven && times.startTime && times.startTime !== exam.startTime;
-    const nextKind = req.body.examKind || exam.examKind || "Regular";
-    if (!EXAM_KINDS.includes(nextKind)) return res.status(400).json({ message: "Choose Regular or Special exam." });
+    // Every exam is a regular exam; older special exams become regular when edited.
+    const nextKind = "Regular";
     const kindChanged = nextKind !== (exam.examKind || "Regular");
     if (dateChanged || typeChanged || timeChanged || kindChanged) {
       const scheduleProblem = examScheduleProblem(
@@ -237,14 +252,13 @@ const updateExam = async (req, res) => {
     const nextCourse = course !== undefined ? course : exam.course;
     const nextYear = courseYear !== undefined ? courseYear : exam.courseYear;
     if (courseYear !== undefined && !validYear(courseYear)) return res.status(400).json({ message: YEAR_REQUIRED });
-    if (capacity !== undefined && !validCapacity(capacity)) return res.status(400).json({ message: CAPACITY_REQUIRED });
     // Sections: validated against the exam's final course, year, date and time.
     const sectionInput = readSections(req.body.sections, { course: nextCourse, courseYear: nextYear });
     if (sectionInput.error) return res.status(400).json({ message: sectionInput.error });
     let nextSections;
     if (sectionInput.sections !== undefined) {
       const resolved = await resolveSectionProctors(sectionInput.sections, { _id: exam._id,
-        examDate: nextDate, startTime: timesGiven ? times.startTime : exam.startTime, endTime: timesGiven ? times.endTime : exam.endTime });
+        examDate: nextDate, examType: examType || exam.examType, startTime: timesGiven ? times.startTime : exam.startTime, endTime: timesGiven ? times.endTime : exam.endTime });
       if (resolved.error) return res.status(409).json({ message: resolved.error });
       nextSections = resolved.sections;
     }
@@ -262,7 +276,6 @@ const updateExam = async (req, res) => {
     // Switching to a typed schedule clears picked times so the two never disagree.
     if (timesGiven) { exam.startTime = times.startTime; exam.endTime = times.endTime; }
     if (room !== undefined) exam.room = room || undefined;
-    if (capacity !== undefined) exam.capacity = Number(capacity);
     if (courseYear !== undefined) exam.courseYear = Number(courseYear);
     // Section names follow the course and year (BSIT-1A) even when only those changed.
     if (nextSections === undefined && exam.sections?.length) {
@@ -286,6 +299,9 @@ const updateExam = async (req, res) => {
     await exam.save();
 
     if (nextSections !== undefined) await notifySectionChanges(exam, sectionsBefore);
+    // Students are told when the day, time or rooms change, or the exam is cancelled.
+    if (exam.status === "Cancelled" && status === "Cancelled") await notifyStudentsOfExam(exam, "cancelled");
+    else if (exam.status !== "Cancelled" && studentView(exam) !== shownBefore) await notifyStudentsOfExam(exam, "updated");
     if (removedWholeProctor) {
       await notifyTeacher(removedWholeProctor, "Exam Assignment Removed",
         `${exam.subject} (${exam.subjectCode}) is now proctored by section. Your assignment for the whole exam has been removed.`);
@@ -328,6 +344,8 @@ const assignProctor = async (req, res) => {
     if (!teacher || teacher.role !== "teacher") {
       return res.status(404).json({ message: "Teacher not found." });
     }
+    const loadError = await proctorLoadProblem([String(teacher._id)], new Map([[String(teacher._id), teacher]]), exam);
+    if (loadError) return res.status(409).json({ message: loadError });
 
     exam.proctorId = proctorId;
     exam.proctorName = teacher.name;
@@ -413,6 +431,7 @@ const deleteExam = async (req, res) => {
     }
 
     await Exam.findByIdAndDelete(id);
+    if (exam.status !== "Cancelled") await notifyStudentsOfExam(exam, "cancelled");
 
     res.json({ message: "Exam deleted successfully." });
   } catch (error) {
@@ -442,6 +461,59 @@ const getExamsForMonth = async (req, res) => {
     res.json(exams);
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+// GET /api/exams/:id/roster: the students who take the exam, per section,
+// with each section's room and proctor (for printing from Reports).
+const getExamRoster = async (req, res) => {
+  try {
+    const exam = await Exam.findById(req.params.id).lean();
+    if (!exam) return res.status(404).json({ message: "Exam not found." });
+    if (!await inScope(req, exam.course, EXAM_SCOPE)) return res.status(403).json({ message: OUT_OF_SCOPE });
+    const sections = await rosterForExam(exam);
+    return res.json({
+      exam: { _id: exam._id, subject: exam.subject, subjectCode: exam.subjectCode, examType: exam.examType, examDate: exam.examDate,
+        schedule: exam.schedule, startTime: exam.startTime, endTime: exam.endTime, course: exam.course, courseYear: exam.courseYear, status: exam.status },
+      sections,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Could not load the exam's students." });
+  }
+};
+
+// GET /api/exams/:id/attendance: each section's students, marked Present
+// (permit verified at this exam, with time and proctor) or Absent.
+const getExamAttendance = async (req, res) => {
+  try {
+    const ExamPermit = require("../Models/ExamPermit");
+    const exam = await Exam.findById(req.params.id).lean();
+    if (!exam) return res.status(404).json({ message: "Exam not found." });
+    if (!await inScope(req, exam.course, EXAM_SCOPE)) return res.status(403).json({ message: OUT_OF_SCOPE });
+    const [sections, permits] = await Promise.all([
+      rosterForExam(exam),
+      ExamPermit.find({ "scans.examId": exam._id }).select("studentId scans").lean(),
+    ]);
+    const scans = new Map();
+    permits.forEach((permit) => (permit.scans || []).forEach((scan) => {
+      if (String(scan.examId) === String(exam._id) && scan.action === "Verified") {
+        scans.set(permit.studentId, { verifiedAt: scan.scannedAt, verifiedBy: scan.teacherName || "Proctor", room: scan.room || null });
+      }
+    }));
+    const marked = sections.map((section) => {
+      const students = section.students.map((student) => ({ ...student, attendance: scans.get(student.studentId) || null }));
+      const present = students.filter((student) => student.attendance).length;
+      return { ...section, students, present, absent: students.length - present };
+    });
+    return res.json({
+      exam: { _id: exam._id, subject: exam.subject, subjectCode: exam.subjectCode, examType: exam.examType, examDate: exam.examDate,
+        schedule: exam.schedule, course: exam.course, courseYear: exam.courseYear, status: exam.status },
+      sections: marked,
+      totals: { students: marked.reduce((sum, s) => sum + s.students.length, 0), present: marked.reduce((sum, s) => sum + s.present, 0),
+        absent: marked.reduce((sum, s) => sum + s.absent, 0) },
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Could not load the exam attendance." });
   }
 };
 
@@ -501,4 +573,6 @@ module.exports = {
   deleteExam,
   getExamsForMonth,
   getExamScheduleReport,
+  getExamRoster,
+  getExamAttendance,
 };

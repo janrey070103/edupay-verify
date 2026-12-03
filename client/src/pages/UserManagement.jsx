@@ -19,6 +19,7 @@ import {
   formatStudentId, middleNameProblem, studentEmail,
 } from "../utils/studentIdentity";
 import CourseSelect from "../components/ui/CourseSelect";
+import ImportStudentsModal from "../components/ImportStudentsModal";
 import SortSelect from "../components/ui/SortSelect";
 import DateRangeFilter from "../components/ui/DateRangeFilter";
 
@@ -37,6 +38,7 @@ import {
   IconLoader,
   IconArchive,
   IconRestore,
+  IconChevronDown,
 } from "../components/icons/Icons";
 
 const EMPTY_FORM = {
@@ -50,6 +52,7 @@ const EMPTY_FORM = {
   role: "student",
   course: "",
   yearLevel: "",
+  section: "",
   semester: "",
   schoolYear: "",
   department: "",
@@ -58,16 +61,22 @@ const EMPTY_FORM = {
 const INPUT = "min-h-11 w-full rounded-lg border border-gray-200 px-4 py-2.5 text-sm shadow-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20";
 
 const ROLES = ["student", "cashier", "teacher", "admin", "super_admin"];
+// Role menu: Students first; teachers are shown as Faculty.
 const FILTERS = [
-  { label: "All", value: "" },
-  { label: "Student", value: "student" },
-  { label: "Cashier", value: "cashier" },
-  { label: "Teacher", value: "teacher" },
-  { label: "Admin", value: "admin" },
+  { label: "Students", value: "student" },
+  { label: "Faculty", value: "teacher" },
+  { label: "Admins", value: "admin" },
+  { label: "Cashiers", value: "cashier" },
   { label: "Super Admin", value: "super_admin" },
+  { label: "All users", value: "" },
 ];
+// Roles listed by department (students through their course).
+const DEPARTMENT_ROLES = ["student", "teacher", "admin"];
+// How each role reads in the menu ("All students" = every department).
+const MENU_LABELS = { student: "All students", teacher: "All faculty", admin: "All admins" };
 
-const roleText = (role) => String(role).split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+const roleText = (role) => (role === "teacher" ? "Faculty"
+  : String(role).split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" "));
 
 const UserManagement = () => {
   // Opened from the Super Admin dashboard warning: /user-management?courseIssue=1
@@ -94,14 +103,15 @@ const UserManagement = () => {
     setDateRange,
     setFilters: setQueryFilters,
   } = usePaginated(
-    ({ search: searchTerm, role, courseIssue, ...params }) =>
+    ({ search: searchTerm, role, courseIssue, department, ...params }) =>
       getAllUsers({
         ...params,
         ...(searchTerm ? { search: searchTerm } : {}),
         ...(role ? { role } : {}),
+        ...(department && DEPARTMENT_ROLES.includes(role) ? { department } : {}),
         ...(courseIssue ? { courseIssue: "1" } : {}),
       }),
-    { initialLimit: 25, initialFilters: { search: "", role: "", courseIssue: initialCourseIssue, from: "", to: "" },
+    { initialLimit: 25, initialFilters: { search: "", role: "student", department: "", courseIssue: initialCourseIssue, from: "", to: "" },
       initialSort: "createdAt", initialOrder: "desc" }
   );
 
@@ -134,6 +144,7 @@ const UserManagement = () => {
   }, []);
 
   const [extensionOther, setExtensionOther] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const resetForm = () => { setForm(EMPTY_FORM); setNameGuessed(false); setExtensionOther(false); };
 
   const openCreate = () => {
@@ -161,6 +172,7 @@ const UserManagement = () => {
       course: user.course || "",
       department: user.department || "",
       yearLevel: user.yearLevel?.toString() || "",
+      section: user.section || "",
       semester: user.semester || "",
       schoolYear: user.schoolYear || "",
     });
@@ -194,6 +206,9 @@ const UserManagement = () => {
     if (form.role === "admin" && !form.department) {
       setDrawerError("Choose the department this Admin manages."); return;
     }
+    if (form.role === "student" && !/^[A-Z]$/.test(form.section)) {
+      setDrawerError("Enter the student's section letter (A to Z), e.g. A for BSIT-1A."); return;
+    }
     if (form.role === "student" && (!form.studentId.trim() || !form.course.trim() ||
       !Number.isInteger(Number(form.yearLevel)) || Number(form.yearLevel) < 1 || Number(form.yearLevel) > 4 ||
       !["1st Semester", "2nd Semester"].includes(form.semester))) {
@@ -207,13 +222,13 @@ const UserManagement = () => {
     try {
       if (drawerMode === "create") {
         await createUser(form.role === "student" ? { ...named, schoolYear: currentSchoolYear(), department: "" } :
-          { ...named, course: "", yearLevel: "", semester: "", schoolYear: "" });
+          { ...named, course: "", yearLevel: "", section: "", semester: "", schoolYear: "" });
         showToast("User created successfully.", "success");
       } else {
         const payload = { ...named };
         if (!payload.password) delete payload.password;
         await updateUser(editingUser._id, form.role === "student" ? { ...payload, schoolYear: currentSchoolYear() } :
-          { ...payload, course: "", yearLevel: "", semester: "", schoolYear: "" });
+          { ...payload, course: "", yearLevel: "", section: "", semester: "", schoolYear: "" });
         showToast("User updated successfully.", "success");
       }
       if (form.role === "super_admin") setSuperAdminExists(true);
@@ -270,7 +285,7 @@ const UserManagement = () => {
 
   const updateField = (field, value) =>
     setForm((prev) => field === "role" && value !== "student" ?
-      { ...prev, role: value, course: "", yearLevel: "", semester: "", schoolYear: "",
+      { ...prev, role: value, course: "", yearLevel: "", section: "", semester: "", schoolYear: "",
         department: value === "admin" || value === "teacher" ? prev.department : "" } :
       { ...prev, [field]: value });
 
@@ -282,20 +297,23 @@ const UserManagement = () => {
 
   // "Course not in list" is a student-only check, so it and the non-student
   // role pills switch each other off instead of contradicting each other.
-  const selectRole = (value) => setQueryFilters({ role: value,
+  const selectRole = (value) => setQueryFilters({ role: value, department: "",
     ...(value && value !== "student" ? { courseIssue: false } : {}) });
+  const departmentCounts = meta?.departmentCounts;
+  const departmentName = (code) => departments.find((item) => item.code === code)?.name || code;
 
   const dateLabel = filters.from && filters.to ? `Created ${shortDate(filters.from)} – ${shortDate(filters.to)}`
     : filters.from ? `Created from ${shortDate(filters.from)}` : filters.to ? `Created until ${shortDate(filters.to)}` : "";
   const activeFilters = [
-    filters.role && { key: "role", label: `Role: ${roleLabel(filters.role)}`, clear: () => setQueryFilters({ role: "" }) },
+    filters.role && { key: "role", label: `Role: ${roleLabel(filters.role)}`, clear: () => setQueryFilters({ role: "", department: "" }) },
+    filters.department && { key: "department", label: `Department: ${departmentName(filters.department)}`, clear: () => setQueryFilters({ department: "" }) },
     dateLabel && { key: "date", label: dateLabel, clear: () => setDateRange({ from: "", to: "" }) },
     filters.search && { key: "search", label: `Search: "${filters.search}"`, clear: () => { setSearch(""); setQueryFilters({ search: "" }); } },
     filters.courseIssue && { key: "courseIssue", label: "Course not in list", clear: () => setQueryFilters({ courseIssue: false }) },
   ].filter(Boolean);
   const clearAllFilters = () => {
     setSearch("");
-    setQueryFilters({ role: "", search: "", courseIssue: false });
+    setQueryFilters({ role: "student", department: "", search: "", courseIssue: false });
     setDateRange({ from: "", to: "" });
   };
   const who = filters.courseIssue ? "students with a course not in the list"
@@ -325,7 +343,8 @@ const UserManagement = () => {
       priority: "meta",
       render: (user) => (user.role === "admin" ? (user.department || "No department")
         : user.role === "teacher" ? (user.department || "—")
-        : user.role === "student" ? (user.course || "—") : "—"),
+        // Students: course, year and section, e.g. BSIT-1A.
+        : user.role === "student" ? (user.course ? `${user.course}${user.yearLevel ? `-${user.yearLevel}${user.section || ""}` : ""}` : "—") : "—"),
     },
     {
       key: "studentId",
@@ -339,7 +358,7 @@ const UserManagement = () => {
       priority: "meta",
       render: (user) => (
         <span className="inline-flex rounded-md bg-blue-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-blue-700 shadow-sm">
-          {user.role}
+          {roleText(user.role)}
         </span>
       ),
     },
@@ -459,6 +478,10 @@ const UserManagement = () => {
 
         <div className="flex w-full flex-wrap items-center justify-between gap-3 lg:w-auto lg:shrink-0 lg:justify-end">
           <SortSelect options={USER_SORTS} sort={sort} order={order} onChange={setSorting} label="Sort users" />
+          <button type="button" onClick={() => setImportOpen(true)}
+            className="flex min-h-11 items-center gap-2 rounded-lg border border-gray-200 bg-white px-5 py-2.5 text-sm font-bold text-sti-blue transition hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-sti-blue/20">
+            Import Students
+          </button>
           <button
             type="button"
             onClick={openCreate}
@@ -474,53 +497,56 @@ const UserManagement = () => {
         <DateRangeFilter from={filters.from} to={filters.to} onChange={setDateRange} />
       </div>
 
-      {/* Role pills: the count is how many users of that role match the other filters. */}
-      <div className="mb-3 flex flex-wrap gap-2">
-        {FILTERS.map((option) => {
-          const count = roleCounts?.[option.value || "all"];
-          const active = filters.role === option.value;
-          return (
-            <button
-              key={option.value || "all"}
-              type="button"
-              onClick={() => selectRole(option.value)}
-              aria-pressed={active}
-              className={[
-                "inline-flex min-h-11 items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold transition focus:outline-none focus:ring-2 focus:ring-blue-500/20",
-                active
-                  ? "bg-blue-600 text-white shadow-[0_4px_14px_rgba(37,99,235,0.39)]"
-                  : "border border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
-              ].join(" ")}
-            >
-              {option.label}
-              {count !== undefined && (
-                <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-black leading-none ${active
-                  ? "bg-white/20 text-white" : count === 0 ? "bg-gray-100 text-gray-400" : "bg-blue-50 text-blue-700"}`}>
-                  {count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Active filters: every filter that narrows the list, each removable. */}
-      {activeFilters.length > 0 && (
-        <div className="mb-6 flex flex-wrap items-center gap-2 text-sm" aria-label="Active filters">
-          <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Filtered by</span>
-          {activeFilters.map((item) => (
-            <button key={item.key} type="button" onClick={item.clear}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 text-xs font-bold text-blue-700 hover:bg-blue-100"
-              aria-label={`Remove filter: ${item.label}`}>
-              {item.label} <span aria-hidden="true">×</span>
-            </button>
-          ))}
-          <button type="button" onClick={clearAllFilters} className="min-h-9 rounded-full px-3 text-xs font-bold text-gray-500 hover:bg-gray-100">
-            Clear all
-          </button>
+      {/* One row: the role menu (e.g. "All students"), then that role's departments. */}
+      <nav aria-label="Users by role and department" className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="relative">
+          <select id="um-role-filter" aria-label="Users to show" value={filters.role} onChange={(e) => selectRole(e.target.value)}
+            className={[
+              "min-h-11 appearance-none rounded-lg py-2.5 pl-4 pr-9 text-sm font-bold transition focus:outline-none focus:ring-2 focus:ring-blue-500/20",
+              filters.department ? "border border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                : "bg-blue-600 text-white shadow-[0_4px_14px_rgba(37,99,235,0.39)]",
+            ].join(" ")}>
+            {FILTERS.map((option) => {
+              const count = roleCounts?.[option.value || "all"];
+              return (
+                <option key={option.value || "all"} value={option.value} className="bg-white text-gray-800">
+                  {MENU_LABELS[option.value] ?? option.label}{count !== undefined ? ` (${count})` : ""}
+                </option>
+              );
+            })}
+          </select>
+          <IconChevronDown className={`pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 ${filters.department ? "text-gray-500" : "text-white"}`} />
         </div>
-      )}
-      {activeFilters.length === 0 && <div className="mb-3" />}
+
+        {DEPARTMENT_ROLES.includes(filters.role) && (
+          <>
+          {departments.map((item) => {
+            const count = departmentCounts?.[item.code];
+            const active = filters.department === item.code;
+            return (
+              <button key={item.code} type="button"
+                // Click again to show the whole role (the dropdown) again.
+                onClick={() => setQueryFilters({ department: active ? "" : item.code })}
+                aria-pressed={active} title={item.name}
+                className={[
+                  "inline-flex min-h-11 items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold transition focus:outline-none focus:ring-2 focus:ring-blue-500/20",
+                  active ? "bg-blue-600 text-white shadow-[0_4px_14px_rgba(37,99,235,0.39)]" : "border border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
+                ].join(" ")}>
+                {item.code}
+                {count !== undefined && (
+                  <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-black leading-none ${active
+                    ? "bg-white/20 text-white" : count === 0 ? "bg-gray-100 text-gray-400" : "bg-blue-50 text-blue-700"}`}>
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          </>
+        )}
+      </nav>
+
+      <div className="mb-3" />
 
       <DataTable
         columns={columns}
@@ -558,7 +584,7 @@ const UserManagement = () => {
           )}
 
           <div>
-            <label htmlFor="um-role" className="mb-1.5 block text-sm font-medium text-gray-700">Role</label>
+            <label htmlFor="um-role" className="mb-1.5 block text-sm font-medium text-gray-700">Role <span className="text-red-500">*</span></label>
             <select id="um-role" value={form.role} onChange={(e) => updateField("role", e.target.value)}
               disabled={editingSuperAdmin}
               className="min-h-11 w-full rounded-lg border border-gray-200 px-4 py-2.5 text-sm disabled:bg-gray-50 disabled:text-gray-500">
@@ -598,14 +624,14 @@ const UserManagement = () => {
               </p>
             )}
             <div>
-              <label htmlFor="um-lastName" className="mb-1 block text-xs font-semibold text-gray-600">Last name *</label>
+              <label htmlFor="um-lastName" className="mb-1 block text-xs font-semibold text-gray-600">Last name <span className="text-red-500">*</span></label>
               <input id="um-lastName" type="text" autoComplete="family-name" value={form.lastName}
                 onChange={(e) => updateField("lastName", formatNameInput(e.target.value))}
                 onBlur={() => updateField("lastName", formatName(form.lastName))} required placeholder="e.g. Dela Cruz" className={INPUT} />
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label htmlFor="um-firstName" className="mb-1 block text-xs font-semibold text-gray-600">First name *</label>
+                <label htmlFor="um-firstName" className="mb-1 block text-xs font-semibold text-gray-600">First name <span className="text-red-500">*</span></label>
                 <input id="um-firstName" type="text" autoComplete="given-name" value={form.firstName}
                   onChange={(e) => updateField("firstName", formatNameInput(e.target.value, { allowPeriod: true }))}
                   onBlur={() => updateField("firstName", formatName(form.firstName, { allowPeriod: true }))}
@@ -635,7 +661,7 @@ const UserManagement = () => {
               </div>
               {extensionOther && (
                 <div>
-                  <label htmlFor="um-extension-other" className="mb-1 block text-xs font-semibold text-gray-600">Other extension *</label>
+                  <label htmlFor="um-extension-other" className="mb-1 block text-xs font-semibold text-gray-600">Other extension <span className="text-red-500">*</span></label>
                   <input id="um-extension-other" type="text" maxLength={6} required placeholder="e.g. II" value={form.nameExtension}
                     onChange={(e) => updateField("nameExtension", e.target.value.replace(/[^\p{L}.]/gu, ""))}
                     onBlur={() => updateField("nameExtension", formatExtension(form.nameExtension))} className={INPUT} />
@@ -649,7 +675,7 @@ const UserManagement = () => {
               htmlFor="um-email"
               className="mb-1.5 block text-sm font-medium text-gray-700"
             >
-              Email
+              Email <span className="text-red-500">*</span>
             </label>
             <input
               id="um-email"
@@ -669,7 +695,7 @@ const UserManagement = () => {
               htmlFor="um-password"
               className="mb-1.5 block text-sm font-medium text-gray-700"
             >
-              Password{" "}
+              Password{drawerMode === "create" && <> <span className="text-red-500">*</span></>}{" "}
               {drawerMode === "edit" && (
                 <span className="text-xs text-gray-400">
                   (leave blank to keep current)
@@ -715,13 +741,13 @@ const UserManagement = () => {
               onChange={(course) => setForm((prev) => ({ ...prev, course }))}
               className={INPUT}
             />
-            <div className="grid grid-cols-1 gap-4">
+            <div className="grid grid-cols-2 gap-4">
               <div>
                 <label
                   htmlFor="um-yearLevel"
                   className="mb-1.5 block text-sm font-medium text-gray-700"
                 >
-                  Year Level
+                  Year Level <span className="text-red-500">*</span>
                 </label>
                 <select
                   id="um-yearLevel"
@@ -737,6 +763,20 @@ const UserManagement = () => {
                   <option value="4">4th Year</option>
                 </select>
               </div>
+              <div>
+                <label htmlFor="um-section" className="mb-1.5 block text-sm font-medium text-gray-700">
+                  Section <span className="text-red-500">*</span>
+                </label>
+                <div className="flex items-stretch">
+                  <span className="inline-flex min-h-11 items-center rounded-l-lg border border-r-0 border-gray-200 bg-gray-50 px-3 text-sm font-semibold text-gray-700">
+                    {form.course && form.yearLevel ? `${form.course}-${form.yearLevel}` : "—"}
+                  </span>
+                  <input id="um-section" type="text" maxLength={1} autoComplete="off" required value={form.section}
+                    onChange={(e) => updateField("section", e.target.value.replace(/[^a-z]/gi, "").slice(-1).toUpperCase())}
+                    placeholder="A" aria-label="Section letter"
+                    className="min-h-11 w-16 rounded-r-lg border border-gray-200 px-3 text-center text-sm font-bold uppercase outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20" />
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-4">
@@ -745,7 +785,7 @@ const UserManagement = () => {
                   htmlFor="um-semester"
                   className="mb-1.5 block text-sm font-medium text-gray-700"
                 >
-                  Semester
+                  Semester <span className="text-red-500">*</span>
                 </label>
                 <select
                   id="um-semester"
@@ -780,6 +820,7 @@ const UserManagement = () => {
           </>}
         </form>
       </Drawer>
+      <ImportStudentsModal isOpen={importOpen} onClose={() => setImportOpen(false)} onImported={refresh} />
     </div>
   );
 };

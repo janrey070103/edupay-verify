@@ -59,15 +59,17 @@ const scan = async (examId = EXAM_ID, teacher = TEACHER) => {
   return res;
 };
 
-test("a verified QR shows subject, room and proctor, notifies the student, and is locked for that subject", async (t) => {
+test("a verified QR shows the exact exam and the proctor (no room), notifies the student, and is locked for that subject", async (t) => {
   const { permit, notices } = setup(t, { exams: { [EXAM_ID]: makeExam(), [OTHER_EXAM_ID]: makeExam({ _id: OTHER_EXAM_ID, subjectCode: "IT202", subject: "Database 1", room: "302" }) } });
   const first = await scan();
   assert.equal(first.statusCode, 200);
   assert.equal(first.body.exam.subjectCode, "IT201");
-  assert.equal(first.body.exam.room, "301");
+  assert.equal(first.body.exam.room, undefined, "the room is not shown");
+  assert.equal(first.body.exam.schedule, "8:00-10:00");
   assert.equal(first.body.verifiedBy.name, "Prof. Cruz");
   assert.equal(permit.scans.length, 1);
-  assert.match(notices[0].message, /IT201.*Room 301.*Prof\. Cruz/);
+  assert.match(notices[0].message, /IT201.*proctored by Prof\. Cruz/);
+  assert.doesNotMatch(notices[0].message, /Room/);
 
   const again = await scan();
   assert.equal(again.statusCode, 409);

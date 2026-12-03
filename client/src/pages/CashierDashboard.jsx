@@ -2,10 +2,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { getPayments, getPaymentSummary } from "../api/paymentApi";
 import { getReportSummary } from "../api/reportApi";
-import PageHeader from "../components/ui/PageHeader";
 import StatCard from "../components/ui/StatCard";
 import DashboardCard from "../components/ui/DashboardCard";
-import StatusBadge from "../components/ui/StatusBadge";
 import EmptyState from "../components/ui/EmptyState";
 import Skeleton from "../components/ui/Skeleton";
 import {
@@ -15,8 +13,7 @@ import {
   IconUsers,
   IconInbox,
 } from "../components/icons/Icons";
-import { mergeDetails, peso, termList, waitingSince } from "../utils/summaryText";
-import { channelBreakdown } from "../utils/paymentChannels";
+import { mergeDetails, peso, termList } from "../utils/summaryText";
 
 const formatDate = (dateStr) => {
   if (!dateStr) return "—";
@@ -40,7 +37,7 @@ const CashierDashboard = () => {
     const fetchData = async () => {
       try {
         const [queue, paymentSummary, reportSummary] = await Promise.all([
-          getPayments({ status: "Pending", limit: 5 }),
+          getPayments({ status: "Approved,Rejected", limit: 5, sort: "createdAt", order: "desc" }),
           getPaymentSummary(),
           getReportSummary(),
         ]);
@@ -58,10 +55,8 @@ const CashierDashboard = () => {
   }, []);
 
 
-  // Each card says exactly what it counts. "To review" includes receipts marked
-  // Need Review, matching the Verify Payments badge.
+  // Receipts are approved or rejected automatically on upload.
   const d = summary.details || {};
-  const toReview = mergeDetails(d.pending, d.needReview);
   const approvedAll = mergeDetails(d.approved, d.directPayment);
   const rejected = d.rejected || { count: 0, terms: [] };
   const today = summary.approvedToday || { count: 0, amount: 0 };
@@ -76,15 +71,15 @@ const CashierDashboard = () => {
 
       <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Receipts to Review"
-          value={toReview.count}
+          label="Receipts Checked"
+          value={approvedAll.count + rejected.count}
           valueClassName="text-sti-gold"
           variant="icon"
           icon={IconClock}
           iconClassName="bg-sti-gold/10 text-sti-gold"
-          subLabel={toReview.count ? `${peso(toReview.amount)} read from receipts` : "Queue is clear"}
+          subLabel="Checked automatically"
           subLabelClassName="bg-sti-gold/10 text-sti-blue"
-          detail={toReview.count ? `${channelBreakdown(summary.reviewByChannel) || termList(toReview.terms)} · ${waitingSince(toReview.oldest)}` : "Student uploads waiting for you"}
+          detail={`${approvedAll.count} approved · ${rejected.count} rejected`}
           loading={loading}
         />
         <StatCard
@@ -127,7 +122,7 @@ const CashierDashboard = () => {
       <div className="mb-5 grid grid-cols-1 gap-4 md:grid-cols-2">
         <DashboardCard
           title="Verify Payments"
-          description="Approve or reject submitted receipts."
+          description="See every receipt decision and why it was approved or rejected."
           icon={IconCheckCircle}
           onClick={() => navigate("/verify-payments")}
         />
@@ -147,13 +142,13 @@ const CashierDashboard = () => {
         <div className="border-b border-gray-100 bg-sti-gold/5 pl-7 pr-6 py-4">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-bold text-gray-800">
-              Pending Verification Queue
+              Latest Automatic Decisions
             </h2>
             <button
               type="button"
               onClick={() => navigate("/verify-payments")}
               className="text-xs font-bold text-sti-blue transition hover:text-sti-blue-light focus:outline-none focus:ring-2 focus:ring-sti-blue/20 rounded px-1"
-              aria-label="View all pending payments"
+              aria-label="View all payment decisions"
             >
               View all →
             </button>
@@ -175,38 +170,38 @@ const CashierDashboard = () => {
         ) : pendingQueue.length === 0 ? (
           <EmptyState
             icon={IconCheckCircle}
-            title="No pending payments"
-            description="All receipts have been reviewed."
+            title="No receipts yet"
+            description="Decisions appear here as students upload receipts."
           />
         ) : (
           <ul className="divide-y divide-gray-50">
-            {pendingQueue.map((payment) => (
-              <li
-                key={payment._id}
-                className="flex flex-col gap-2 py-4 pl-7 pr-6 transition hover:bg-sti-gold/5 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-gray-800">
-                    {payment.studentName || payment.studentId || "Student"}
-                  </p>
-                  <p className="text-xs text-gray-400">
-                    {payment.invoiceNumber
-                      ? `Invoice #${payment.invoiceNumber}`
-                      : "Receipt"}{" "}
-                    · {formatDate(payment.createdAt)}
-                    {payment.amount ? ` · ₱${payment.amount}` : ""}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate("/verify-payments")}
-                  className="inline-flex min-h-11 items-center gap-1 rounded-md bg-blue-50 px-3 py-2.5 text-xs font-bold text-sti-blue transition hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-sti-blue/20"
-                  aria-label={`Review payment from ${payment.studentName || payment.studentId}`}
-                >
-                  Review
-                </button>
-              </li>
-            ))}
+            {pendingQueue.map((payment) => {
+              const reference = payment.referenceNumber || payment.invoiceNumber;
+              return (
+                // Details fill the left; the status (fixed width) and View sit at the right,
+                // so every badge lines up in the same column.
+                <li key={payment._id} className="flex items-center gap-4 py-4 pl-7 pr-6 transition hover:bg-sti-gold/5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-gray-800">
+                      {payment.studentName || payment.studentId || "Student"}
+                    </p>
+                    <p className="truncate text-xs text-gray-400">
+                      {[payment.studentId, reference ? `Ref ${reference}` : "Cash at cashier", formatDate(payment.createdAt),
+                        payment.amount != null ? peso(payment.amount) : null].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <span className={`w-24 shrink-0 rounded-md py-1 text-center text-[10px] font-black uppercase ${payment.status === "Approved"
+                    ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"}`}>
+                    {payment.status}
+                  </span>
+                  <button type="button" onClick={() => navigate(`/verify-payments?review=${payment._id}`)}
+                    className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-md bg-blue-50 px-4 text-xs font-bold text-sti-blue transition hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-sti-blue/20"
+                    aria-label={`View payment from ${payment.studentName || payment.studentId}`}>
+                    View
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

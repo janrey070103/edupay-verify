@@ -19,6 +19,9 @@ import {
   IconFilter,
 } from "../components/icons/Icons";
 
+import PdfButton from "../components/ui/PdfButton";
+import { downloadReportPdf, fetchAllRows, pdfDate, pdfPeso } from "../utils/pdfReport";
+
 const FILTERS = ["All", "Approved", "Rejected"];
 const EMPTY_SUMMARY = { total: 0, approved: 0, rejected: 0, fullyPaid: 0 };
 
@@ -155,45 +158,55 @@ const Reports = () => {
         </div>
       )}
 
-      {/* Date range filter bar */}
-      <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-gray-100 bg-white px-5 py-4 shadow-[0_2px_10px_rgba(0,0,0,0.04)]">
-        <SortSelect sort={sort} order={order} onChange={setSorting} label="Sort by date submitted" />
-        <PaidViaSelect value={filters.channel} onChange={(value) => setQueryFilter("channel", value)} />
-        <label className="text-xs font-bold uppercase tracking-widest text-gray-400">
-          Date Range
+      {/* Filters: every field labelled above, same height and style; actions on the right. */}
+      <div className="mb-5 flex flex-wrap items-end gap-3 rounded-xl border border-gray-100 bg-white px-5 py-4 shadow-[0_2px_10px_rgba(0,0,0,0.04)]">
+        <SortSelect heading="Sort" sort={sort} order={order} onChange={setSorting} label="Sort by date submitted" />
+        <PaidViaSelect value={filters.channel} onChange={(value) => setQueryFilter("channel", value)} className="min-w-56" />
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-gray-500">From</span>
+          <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="min-h-11 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-700 focus:border-sti-blue focus:outline-none focus:ring-2 focus:ring-sti-blue/20" />
         </label>
-        <input
-          type="date"
-          value={startDate}
-          onChange={(e) => setStartDate(e.target.value)}
-          aria-label="Start date"
-          className="min-h-11 rounded-lg border border-gray-200 px-3 py-2.5 text-sm font-medium text-gray-700 shadow-sm focus:border-sti-blue focus:outline-none focus:ring-2 focus:ring-sti-blue/20"
-        />
-        <span className="text-xs font-semibold text-gray-400">to</span>
-        <input
-          type="date"
-          value={endDate}
-          onChange={(e) => setEndDate(e.target.value)}
-          aria-label="End date"
-          className="min-h-11 rounded-lg border border-gray-200 px-3 py-2.5 text-sm font-medium text-gray-700 shadow-sm focus:border-sti-blue focus:outline-none focus:ring-2 focus:ring-sti-blue/20"
-        />
-        <button
-          type="button"
-          onClick={handleFilter}
-          className="flex min-h-11 items-center gap-2 rounded-lg bg-sti-gold px-5 py-2.5 text-sm font-black text-sti-blue shadow-[0_8px_20px_rgba(255,199,44,0.25)] transition hover:-translate-y-0.5 hover:bg-sti-gold-hover focus:outline-none focus:ring-2 focus:ring-sti-blue/20"
-        >
-          <IconFilter className="h-4 w-4" />
-          Filter
-        </button>
-        {(filters.from || filters.to) && (
-          <button
-            type="button"
-            onClick={clearFilter}
-            className="min-h-11 rounded-lg border border-gray-200 px-3 py-2.5 text-xs font-bold text-gray-500 transition hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-sti-blue/20"
-          >
-            Clear
+        <label className="block">
+          <span className="mb-1 block text-xs font-semibold text-gray-500">To</span>
+          <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="min-h-11 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-700 focus:border-sti-blue focus:outline-none focus:ring-2 focus:ring-sti-blue/20" />
+        </label>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button type="button" onClick={handleFilter}
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-sti-gold px-4 text-sm font-bold text-sti-blue hover:bg-sti-gold-hover focus:outline-none focus:ring-2 focus:ring-sti-blue/20">
+            <IconFilter className="h-4 w-4" /> Filter
           </button>
-        )}
+          {(filters.from || filters.to) && (
+            <button type="button" onClick={clearFilter}
+              className="inline-flex min-h-11 items-center rounded-lg border border-gray-200 bg-white px-4 text-sm font-bold text-gray-600 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-sti-blue/20">
+              Clear
+            </button>
+          )}
+        <PdfButton onExport={async () => {
+          const params = { ...(filters.status ? { status: filters.status } : {}), ...(filters.from ? { from: filters.from } : {}),
+            ...(filters.to ? { to: filters.to } : {}), ...(filters.channel ? { channel: filters.channel } : {}), sort, order };
+          const rows = await fetchAllRows(getPaymentsReport, params);
+          await downloadReportPdf({
+            title: "Payments Report",
+            fileName: "payments-report",
+            details: [
+              `Status: ${filters.status || "All"} · Paid via: ${filters.channel || "All"}`,
+              filters.from || filters.to ? `Date: ${filters.from ? pdfDate(filters.from) : "start"} to ${filters.to ? pdfDate(filters.to) : "today"}` : "Date: all",
+              `Approved: ${summary.approved} · Rejected: ${summary.rejected} · Fully paid students: ${summary.fullyPaid}`,
+            ],
+            columns: [
+              { header: "Student ID", value: (p) => p.studentId },
+              { header: "Student", value: (p) => p.studentName },
+              { header: "Reference", value: (p) => p.referenceNumber || p.invoiceNumber },
+              { header: "Description", value: (p) => p.paymentDescription },
+              { header: "Paid via", value: (p) => (p.paymentMethod === "direct" ? "Cashier (direct)" : p.paymentChannel) },
+              { header: "Amount", value: (p) => pdfPeso(p.amount) },
+              { header: "Date", value: (p) => pdfDate(p.createdAt) },
+              { header: "Status", value: (p) => p.status },
+            ],
+            rows,
+          });
+        }} />
+        </div>
       </div>
 
       {/* Stat cards (server summary, not page-local counts) */}

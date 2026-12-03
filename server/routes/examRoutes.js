@@ -13,6 +13,8 @@ const {
   deleteExam,
   getExamsForMonth,
   getExamScheduleReport,
+  getExamRoster,
+  getExamAttendance,
 } = require("../controllers/examController");
 
 const { getMyExamCalendar, getTeacherExamCalendar } = require("../controllers/studentExamController");
@@ -23,6 +25,8 @@ const router = express.Router();
 router.post("/", protect, adminOnly, createExam);
 router.get("/", protect, adminOnly, getAllExams);
 router.get("/report/schedule", protect, adminOnly, getExamScheduleReport);
+router.get("/:id/roster", protect, adminOnly, getExamRoster);
+router.get("/:id/attendance", protect, adminOnly, getExamAttendance);
 router.get("/month", protect, adminOnly, getExamsForMonth);
 router.get("/date", protect, adminOnly, getExamsByDate);
 router.put("/:id", protect, adminOnly, updateExam);

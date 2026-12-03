@@ -36,7 +36,7 @@ const withCatalog = async (run) => {
 
 const ictAdmin = { id: "admin-ict", role: "admin", department: "ICT" };
 // Exams now always have a year, a capacity and at least one section with a proctor.
-const SECTION_FIELDS = { courseYear: 1, capacity: 40, sections: [{ letter: "A", room: "Room 201", proctorId: "64b0000000000000000000c1" }] };
+const SECTION_FIELDS = { courseYear: 1, startTime: "09:00", sections: [{ letter: "A", room: "Room 201", proctorId: "64b0000000000000000000c1" }] };
 User.find = () => ({ select: () => ({ lean: async () => [{ _id: "64b0000000000000000000c1", name: "Teacher One", email: "t1@x" }] }) });
 const realUserFindById = User.findById;
 User.findById = (id) => (id === "64b0000000000000000000c1" ? { select: () => ({ lean: async () => null }) } : realUserFindById.call(User, id));
@@ -123,7 +123,7 @@ test("students must pick an active catalogue course", () => withCatalog(async ()
   assert.equal(await courseProblem("BSIT"), null);
   assert.match(await courseProblem("BS IT"), /Choose a course/);
   assert.equal(await courseProblem("BSBA"), null, "no major is asked for");
-  assert.match(await courseProblem("BSHM"), /Choose a course/, "retired courses cannot be chosen");
+  assert.match(await courseProblem("BSHM"), /Choose a course/, "inactive courses cannot be chosen");
 }));
 
 test("verifying a student stores the official course code for an older typed value", () => withCatalog(async () => {
@@ -140,7 +140,7 @@ test("verifying a student stores the official course code for an older typed val
   } finally { User.findById = originals.findById; Notification.create = originals.create; }
 }));
 
-test("exam times: picked times are saved; bad or reversed times are refused", (t) => { t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-13T02:00:00Z") }); return withCatalog(async () => {
+test("exam times: only the start is picked; every exam lasts 1 hour 30 minutes", (t) => { t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-13T02:00:00Z") }); return withCatalog(async () => {
   const originals = { findOne: Exam.findOne, create: Exam.create, find: Exam.find };
   let created;
   Exam.findOne = async () => null;
@@ -149,16 +149,18 @@ test("exam times: picked times are saved; bad or reversed times are refused", (t
   const body = { examDate: "2026-11-20", examType: "PreFinal", subject: "Networks", subjectCode: "IT101", course: "BSIT", schedule: "9:00 AM – 11:00 AM", ...SECTION_FIELDS };
   try {
     const ok = response();
-    await createExam({ user: ictAdmin, body: { ...body, startTime: "09:00", endTime: "11:00" } }, ok);
-    assert.equal(ok.statusCode, 201);
-    assert.equal(created.startTime, "09:00");
-    assert.equal(created.endTime, "11:00");
-    const reversed = response();
-    await createExam({ user: ictAdmin, body: { ...body, startTime: "11:00", endTime: "09:00" } }, reversed);
-    assert.equal(reversed.statusCode, 400);
-    const manual = response();
-    await createExam({ user: ictAdmin, body: { ...body, schedule: "After lunch, TBA", startTime: "", endTime: "" } }, manual);
-    assert.equal(manual.statusCode, 201);
-    assert.equal(created.startTime, undefined, "typed schedule: no picked times");
+    await createExam({ user: ictAdmin, body: { ...body, startTime: "13:30", endTime: "17:00" } }, ok);
+    assert.equal(ok.statusCode, 201, JSON.stringify(ok.body));
+    assert.equal(created.startTime, "13:30");
+    assert.equal(created.endTime, "15:00", "the end is always 1 hour 30 minutes later; a sent end time is ignored");
+    assert.equal(created.schedule, "1:30 PM – 3:00 PM");
+    assert.equal(created.examKind, "Regular");
+    assert.equal(created.capacity, undefined, "no capacity");
+    const noStart = response();
+    await createExam({ user: ictAdmin, body: { ...body, startTime: "" } }, noStart);
+    assert.equal(noStart.statusCode, 400);
+    const pastMidnight = response();
+    await createExam({ user: ictAdmin, body: { ...body, startTime: "23:00" } }, pastMidnight);
+    assert.equal(pastMidnight.statusCode, 400, "must end the same day");
   } finally { Exam.findOne = originals.findOne; Exam.create = originals.create; Exam.find = originals.find; }
 }); });

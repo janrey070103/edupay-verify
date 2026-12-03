@@ -14,7 +14,6 @@ const pageTitles = {
   "/exam-schedule": "Exam Schedule",
   "/student-exams": "My Exams",
   "/admin": "Admin Dashboard",
-  "/pending-students": "Pending Students",
   "/settings": "Settings",
 };
 

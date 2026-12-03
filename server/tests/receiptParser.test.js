@@ -92,7 +92,7 @@ test("payment mode hints", () => {
   assert.deepEqual(p.channelHints("BDO deposit slip"), ["bank"]);
 });
 
-test("cashier flags: old/future date, wrong payment mode, total typed instead of amount", () => {
+test("cashier flags: old/future date, wrong payment mode, amount different from the tuition due", () => {
   const { buildFlags } = require("../services/ocr/receiptAnalyzer");
   const now = new Date("2026-11-12T02:00:00Z");
   const base = { confidence: 70, amount: { status: "partial" }, reference: { status: "not_found" },
@@ -105,11 +105,24 @@ test("cashier flags: old/future date, wrong payment mode, total typed instead of
     { amount: 8927, channel: "palawan" }, { schoolYear: "2026-2027", now })), ["future_date"]);
   assert.deepEqual(codes(buildFlags(EWALLET, { ...base, receiptDate: "2026-10-09T04:00:00Z" },
     { amount: 5000, channel: "bank" }, { schoolYear: "2026-2027", now })), ["channel_mismatch"]);
-  assert.deepEqual(codes(buildFlags(OFFICIAL, { ...base, receiptDate: null },
-    { amount: 5015, channel: "online" }, { schoolYear: "2026-2027", now })), ["includes_fee"],
-    "5,015 = 5,000 sent + 15 fee");
   assert.deepEqual(codes(buildFlags(EWALLET, { ...base, receiptDate: null, detectedAmount: { amount: 5000, status: "Detected" } },
     { amount: 7350, channel: "online" }, { now })), ["amount_differs"]);
   assert.deepEqual(codes(buildFlags("blurry", { ...base, confidence: 20, amount: { status: "not_found" }, receiptDate: null },
     { amount: 5000 }, { now })), ["hard_to_read"]);
+});
+
+test("references made only of capital letters are found (M Lhuillier BP Ref No.), ordinary words are not", () => {
+  const { parseReferences } = require("../services/ocr/receiptParser");
+  assert.deepEqual(parseReferences("M LHUILLIER\nBP Ref No. KBPNXFRRJEZ\nAMOUNT 9,015.00").map((r) => r.value), ["KBPNXFRRJEZ"]);
+  assert.deepEqual(parseReferences("Ref No. 1023 456 789012").map((r) => r.value), ["1023 456 789012"]);
+  assert.deepEqual(parseReferences("Reference No. AMOUNT 5,000"), [], "a label followed by an ordinary word");
+  assert.deepEqual(parseReferences("Ref No: Sender"), []);
+});
+
+test("dates whose space was lost when read (NOV 172026) and common misreads (NOY) are found", () => {
+  const { parseDates } = require("../services/ocr/receiptParser");
+  const day = (text) => parseDates(text).map((d) => d.toISOString().slice(0, 10));
+  assert.deepEqual(day("Date/Time : NOV 172026, 12:56 PM"), ["2026-11-17"]);
+  assert.deepEqual(day("NOY 17 2026"), ["2026-11-17"]);
+  assert.deepEqual(day("Nov 17, 2026"), ["2026-11-17"]);
 });

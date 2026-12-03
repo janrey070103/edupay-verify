@@ -61,4 +61,49 @@ const inkIsolatedImage = async (buffer) => {
     .blur(1.5).threshold(215).withMetadata({ density: 300 }).png().toBuffer();
 };
 
-module.exports = { ocrSourceUrl, downloadImage, standardImage, inkIsolatedImage };
+/**
+ * Pass for STI WNU cashier invoices: the cashier's values (name, date, amount,
+ * "in129479") are faded purple dot-matrix print and the invoice number is red,
+ * on cream paper with black pre-printed labels. Colour is measured against the
+ * paper (the median of the photo), so warm or cool lighting does not matter:
+ * keep pixels clearly bluer or redder than the paper, drop black labels.
+ * Calibrated on a real STI WNU invoice photo.
+ */
+const colourInkImage = async (buffer) => {
+  const { data, info } = await sharp(buffer).rotate().resize({ width: 2400 }).removeAlpha()
+    .raw().toBuffer({ resolveWithObject: true });
+  const blueGap = []; const redGap = [];
+  for (let i = 0; i < data.length; i += 3 * 97) { blueGap.push(data[i + 2] - data[i + 1]); redGap.push(data[i] - data[i + 1]); }
+  blueGap.sort((a, b) => a - b); redGap.sort((a, b) => a - b);
+  const paperBlue = blueGap[blueGap.length >> 1]; const paperRed = redGap[redGap.length >> 1];
+  const mask = Buffer.alloc(info.width * info.height);
+  for (let i = 0, p = 0; i < data.length; i += 3, p += 1) {
+    const r = data[i]; const g = data[i + 1]; const b = data[i + 2];
+    const colour = (b - g - paperBlue) + 0.5 * (r - g - paperRed);
+    mask[p] = colour > 18 && (r + g + b) / 3 < 205 ? 0 : 255;
+  }
+  return sharp(mask, { raw: { width: info.width, height: info.height, channels: 1 } })
+    .blur(1.2).threshold(200).withMetadata({ density: 300 }).png().toBuffer();
+};
+
+/** The green channel, enlarged: purple and red ink absorb green, so faded print darkens. */
+const greenChannelImage = async (buffer) => sharp(buffer).rotate().resize({ width: 2600 })
+  .extractChannel("green").normalize().sharpen().withMetadata({ density: 300 }).png().toBuffer();
+
+// Apps whose name in the image's metadata means it was edited or designed,
+// not a photo/screenshot of a real receipt.
+const EDITORS = /photoshop|lightroom|illustrator|canva|gimp|picsart|snapseed|pixlr|fotor|affinity|paint\.net|inkscape|befunky|polarr|meitu|remini|receipt\s*maker/i;
+
+/** Name of the editing app found in the image metadata, or null. */
+const editedWith = async (buffer) => {
+  try {
+    const meta = await sharp(buffer).metadata();
+    const text = [meta.exif, meta.xmp, meta.iptc].filter(Boolean).map((part) => Buffer.from(part).toString("latin1")).join(" ");
+    const match = text.match(EDITORS);
+    return match ? match[0] : null;
+  } catch {
+    return null;
+  }
+};
+
+module.exports = { ocrSourceUrl, downloadImage, standardImage, inkIsolatedImage, colourInkImage, greenChannelImage, editedWith };

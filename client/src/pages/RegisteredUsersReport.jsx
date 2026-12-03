@@ -6,9 +6,12 @@ import EmptyState from "../components/ui/EmptyState";
 import usePaginated from "../hooks/usePaginated";
 import { formatCreatedPH } from "../utils/userPresentation";
 import { IconUsers } from "../components/icons/Icons";
+import PdfButton from "../components/ui/PdfButton";
+import { downloadReportPdf, fetchAllRows, pdfDate } from "../utils/pdfReport";
 
 const ROLES = ["All", "student", "cashier", "teacher", "super_admin", "admin"];
-const roleText = (role) => String(role).split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+const roleText = (role) => (role === "teacher" ? "Faculty"
+  : String(role).split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" "));
 
 export default function RegisteredUsersReport() {
   const [search, setSearch] = useState("");
@@ -118,6 +121,23 @@ export default function RegisteredUsersReport() {
         >
           Date {sort === "createdAt" && order === "asc" ? "oldest" : "newest"}
         </button>
+        <PdfButton onExport={async () => {
+          const rows = await fetchAllRows(getAllUsers, { ...(filters.search ? { search: filters.search } : {}),
+            ...(filters.role ? { role: filters.role } : {}), ...(sort ? { sort, order } : {}) });
+          await downloadReportPdf({
+            title: "Registered Users Report",
+            fileName: "registered-users",
+            details: [`Role: ${filters.role ? roleText(filters.role) : "All"}`, filters.search ? `Search: "${filters.search}"` : ""],
+            columns: [
+              { header: "Full Name", value: (user) => user.name },
+              { header: "Student / Employee ID", value: (user) => user.studentId },
+              { header: "Email", value: (user) => user.email },
+              { header: "User Role", value: (user) => roleText(user.role) },
+              { header: "Date & Time Created", value: (user) => pdfDate(user.createdAt, true) },
+            ],
+            rows,
+          });
+        }} />
       </div>
 
       <p className="mt-3 text-xs text-gray-500">

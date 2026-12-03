@@ -71,3 +71,8 @@ export const getMyExamCalendar = async () => (await API.get("/exams/student/cale
 
 // Teacher: assigned exams as calendar events, with the students verified for each.
 export const getTeacherExamCalendar = async () => (await API.get("/exams/teacher/calendar")).data;
+
+// Admin: the students who take an exam, per section, with each section's room and proctor.
+export const getExamRoster = async (examId) => (await API.get(`/exams/${examId}/roster`)).data;
+// Admin: each section's students marked present (permit verified) or absent.
+export const getExamAttendance = async (examId) => (await API.get(`/exams/${examId}/attendance`)).data;

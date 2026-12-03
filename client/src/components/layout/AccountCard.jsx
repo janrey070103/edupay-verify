@@ -13,7 +13,7 @@ const linesFor = (role, me, name, departments, courses) => {
   switch (role) {
     case "student": {
       const course = resolveCourse(courses, me.course);
-      return [join(label, me.studentId), join(course?.code || me.course, yearText(me.yearLevel)),
+      return [join(label, me.studentId), join(course?.code || me.course, yearText(me.yearLevel), me.section && `Section ${me.section}`),
         join(me.semester, me.schoolYear && `SY ${me.schoolYear}`)];
     }
     case "admin":

@@ -18,6 +18,8 @@ const {
   searchStudents,
 } = require("../controllers/userManagementController");
 
+const { importStudents } = require("../services/studentImport");
+
 const router = express.Router();
 
 router.get("/", protect, superAdminOnly, getAllUsers);
@@ -26,6 +28,8 @@ router.get("/pending-students", protect, adminOnly, getPendingStudents);
 router.get("/teachers", protect, adminOnly, listTeachers);
 router.get("/search", protect, cashierOnly, searchStudents);
 router.post("/", protect, superAdminOnly, createUser);
+// Bulk import of students from a class list (preview with dryRun).
+router.post("/import", protect, superAdminOnly, importStudents);
 router.patch("/:id", protect, superAdminOnly, updateUser);
 router.patch("/:id/reset-password", protect, superAdminOnly, resetUserPassword);
 router.patch("/:id/verify", protect, adminOnly, verifyStudent);

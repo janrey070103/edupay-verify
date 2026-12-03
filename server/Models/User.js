@@ -51,7 +51,23 @@ const userSchema = new mongoose.Schema(
 
     yearLevel: Number,
 
+    // Students: section letter (A-Z). With course and year it names the class,
+    // e.g. BSIT + 1 + A = BSIT-1A, which decides the student's exam section.
+    section: { type: String, trim: true, uppercase: true, match: /^[A-Z]$/ },
+
     semester: String,
+
+    // Imported students sign in with a default password and must choose their
+    // own before they can use the app (cleared once they do).
+    mustChangePassword: { type: Boolean, default: false },
+
+    // Students: Regular or Irregular. An Irregular student can have their own
+    // tuition (total amount due and down payment); everyone else uses the default.
+    studentStatus: { type: String, enum: ["Regular", "Irregular"], default: undefined },
+    tuition: {
+      total: { type: Number, min: 0 },
+      downPayment: { type: Number, min: 0 },
+    },
 
     schoolYear: String,
 

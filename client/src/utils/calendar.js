@@ -20,6 +20,19 @@ export const monthCells = (month) => {
     `${first.getFullYear()}-${pad(first.getMonth() + 1)}-${pad(i + 1)}`)];
 };
 
+/**
+ * The exam is over: an earlier day, or today after its end time (Manila).
+ * Exams without an end time count as over once their day has passed.
+ */
+export const examIsDone = (event, now = new Date()) => {
+  const day = dayKey(event.examDate);
+  const today = dayKey(now);
+  if (day !== today) return day < today;
+  if (!event.endTime) return false;
+  const nowTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Manila", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
+  return nowTime >= event.endTime;
+};
+
 export const timeRange = (event) => (event.startTime && event.endTime ? `${event.startTime} – ${event.endTime}` : event.schedule || "—");
 export const yearLabel = (n) => (n ? `${({ 1: "1st", 2: "2nd", 3: "3rd" })[Number(n)] || `${n}th`} year` : "All years");
 export const TERM_LABELS = { Prelim: "Prelim", Midterm: "Midterm", PreFinal: "Pre-Finals", Final: "Finals" };
