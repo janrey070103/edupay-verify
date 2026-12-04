@@ -12,6 +12,9 @@ const statusStyles = {
   Reopened: "bg-purple-100 text-purple-800",
 };
 
+// Shown names: a receipt the OCR could not verify waits for the cashier.
+const LABELS = { "Need Review": "Pending review" };
+
 const StatusBadge = ({ status, onClick }) => (
   <span
     onClick={onClick}
@@ -21,7 +24,7 @@ const StatusBadge = ({ status, onClick }) => (
       onClick ? "cursor-pointer hover:opacity-80" : ""
     ].join(" ")}
   >
-    {status ?? "Unknown"}
+    {LABELS[status] ?? status ?? "Unknown"}
   </span>
 );
 

@@ -7,6 +7,8 @@ const META = {
   "New Receipt Submitted": { category: "payments", link: { cashier: "/verify-payments" } },
   "Payment Approved": { category: "payments", link: { student: "/history" } },
   "Payment Rejected": { category: "payments", link: { student: "/history" } },
+  "Payment Under Review": { category: "payments", link: { student: "/history" } },
+  "Receipt Needs Review": { category: "payments", link: { cashier: "/verify-payments" } },
   "Direct Payment Recorded": { category: "payments", link: { student: "/history" } },
   "Exam Coming Up - Not Cleared": { category: "payments", link: { student: "/upload" } },
   "Exam Schedule Published": { category: "exams", link: { student: "/student-exams" } },

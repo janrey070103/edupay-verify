@@ -99,6 +99,10 @@ const paymentSchema = new mongoose.Schema(
       required: false,
     },
 
+    // Receipts the OCR could not verify: the cashier who approved or rejected it.
+    reviewedBy: String,
+    reviewedAt: Date,
+
     // Automatic decision on an uploaded receipt (name, reference, tuition due).
     autoDecision: {
       decision: { type: String, enum: ["approve", "reject", "review"] },

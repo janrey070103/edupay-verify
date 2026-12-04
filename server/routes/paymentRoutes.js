@@ -6,6 +6,7 @@ const {
   createPayment,
   getPayments,
   getPaymentSummary,
+  reviewPayment,
 } = require(
   "../controllers/paymentController"
 );
@@ -40,6 +41,9 @@ studentOnly,
 upload.single("receipt"),
 createPayment
 );
+
+// Cashier: approve or reject a receipt the OCR could not verify.
+router.patch("/:id/review", protect, cashierOnly, reviewPayment);
 
 router.get(
   "/summary",

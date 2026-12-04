@@ -37,7 +37,7 @@ const CashierDashboard = () => {
     const fetchData = async () => {
       try {
         const [queue, paymentSummary, reportSummary] = await Promise.all([
-          getPayments({ status: "Approved,Rejected", limit: 5, sort: "createdAt", order: "desc" }),
+          getPayments({ status: "Need Review,Approved,Rejected", limit: 5, sort: "createdAt", order: "desc" }),
           getPaymentSummary(),
           getReportSummary(),
         ]);
@@ -55,11 +55,13 @@ const CashierDashboard = () => {
   }, []);
 
 
-  // Receipts are approved or rejected automatically on upload.
+  // Receipts are approved or rejected automatically on upload; the ones the
+  // OCR could not verify wait for the cashier (Pending review).
   const d = summary.details || {};
   const approvedAll = mergeDetails(d.approved, d.directPayment);
   const rejected = d.rejected || { count: 0, terms: [] };
   const today = summary.approvedToday || { count: 0, amount: 0 };
+  const waiting = summary.needReview || 0;
 
   return (
     <div>
@@ -71,15 +73,15 @@ const CashierDashboard = () => {
 
       <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Receipts Checked"
-          value={approvedAll.count + rejected.count}
-          valueClassName="text-sti-gold"
+          label="Pending Review"
+          value={waiting}
+          valueClassName="text-amber-600"
           variant="icon"
           icon={IconClock}
-          iconClassName="bg-sti-gold/10 text-sti-gold"
-          subLabel="Checked automatically"
-          subLabelClassName="bg-sti-gold/10 text-sti-blue"
-          detail={`${approvedAll.count} approved · ${rejected.count} rejected`}
+          iconClassName="bg-amber-50 text-amber-600"
+          subLabel={waiting ? "Waiting for your review" : "Nothing to review"}
+          subLabelClassName="bg-amber-50 text-amber-700"
+          detail={`OCR could not verify · ${approvedAll.count} approved · ${rejected.count} rejected in total`}
           loading={loading}
         />
         <StatCard
@@ -122,7 +124,7 @@ const CashierDashboard = () => {
       <div className="mb-5 grid grid-cols-1 gap-4 md:grid-cols-2">
         <DashboardCard
           title="Verify Payments"
-          description="See every receipt decision and why it was approved or rejected."
+          description="Review receipts the OCR could not verify, and see every decision and why."
           icon={IconCheckCircle}
           onClick={() => navigate("/verify-payments")}
         />
@@ -142,7 +144,7 @@ const CashierDashboard = () => {
         <div className="border-b border-gray-100 bg-sti-gold/5 pl-7 pr-6 py-4">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-bold text-gray-800">
-              Latest Automatic Decisions
+              Latest Receipts
             </h2>
             <button
               type="button"
@@ -190,9 +192,9 @@ const CashierDashboard = () => {
                         payment.amount != null ? peso(payment.amount) : null].filter(Boolean).join(" · ")}
                     </p>
                   </div>
-                  <span className={`w-24 shrink-0 rounded-md py-1 text-center text-[10px] font-black uppercase ${payment.status === "Approved"
-                    ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"}`}>
-                    {payment.status}
+                  <span className={`w-28 shrink-0 rounded-md py-1 text-center text-[10px] font-black uppercase ${payment.status === "Approved"
+                    ? "bg-green-50 text-green-700" : payment.status === "Need Review" ? "bg-amber-50 text-amber-700" : "bg-red-50 text-red-700"}`}>
+                    {payment.status === "Need Review" ? "Pending review" : payment.status}
                   </span>
                   <button type="button" onClick={() => navigate(`/verify-payments?review=${payment._id}`)}
                     className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-md bg-blue-50 px-4 text-xs font-bold text-sti-blue transition hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-sti-blue/20"

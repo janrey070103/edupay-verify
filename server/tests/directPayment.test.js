@@ -39,7 +39,7 @@ test("student search needs 2 characters and treats typed text literally", async 
  * Runs one upload with stubbed models and OCR. `receipt` is the text the OCR
  * "reads"; `ledger` the student's ledger (null = nothing paid yet).
  */
-const upload = async (t, { receipt, ledger = null, body = {}, earlier = [], exif = null, now = "2026-11-15T02:00:00Z" }) => {
+const upload = async (t, { receipt, ledger = null, body = {}, earlier = [], exif = null, now = "2026-11-15T02:00:00Z", before = null }) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date(now) });
   const saved = { findById: User.findById, ledger: Ledger.findOne, find: Payment.find, exists: Payment.exists, create: Payment.create,
     fou: Payment.findOneAndUpdate, permit: ExamPermit.findOneAndUpdate, notify: Notification.create, session: mongoose.startSession,
@@ -69,6 +69,7 @@ const upload = async (t, { receipt, ledger = null, body = {}, earlier = [], exif
   const notices = []; Notification.create = async (docs) => { notices.push(...[].concat(docs)); return docs; };
 
   const res = response();
+  if (before) before();
   await createPayment({ user: { id: "u1" }, file: { path: "https://example.invalid/r.jpg" },
     body: { examCoverage: "Prelim", paymentDescription: "Tuition - Prelim", referenceNumber: "ABM-20-11111-VPN", ...body } }, res);
   return { res, created: () => created, live, permits, notices };
@@ -97,23 +98,34 @@ test("anything that does not fully match is rejected, never left for review", as
   assert.equal(created().autoDecision.decision, "reject");
 });
 
-test("sample and demo receipts are rejected", async (t) => {
-  const { res } = await upload(t, { receipt: `SAMPLE RECEIPT\n${GENUINE}` });
-  assert.equal(res.body.status, "Rejected");
-  assert.match(res.body.remarks, /not genuine/);
+test("sample and demo receipts (possibly fake) wait for the cashier's review", async (t) => {
+  const { res, notices, permits } = await upload(t, { receipt: `SAMPLE RECEIPT\n${GENUINE}` });
+  assert.equal(res.body.status, "Need Review");
+  assert.match(res.body.remarks, /may not be genuine/);
+  assert.deepEqual(permits, [], "nothing is applied until the cashier approves");
+  assert.deepEqual(notices.map((n) => [n.recipientRole, n.title]), [["student", "Payment Under Review"], ["cashier", "Receipt Needs Review"]]);
+  assert.match(notices[1].link, /^\/verify-payments\?review=/);
 });
 
-test("an image edited in a design app is rejected", async (t) => {
+test("an image edited in a design app waits for the cashier's review", async (t) => {
   const { res } = await upload(t, { receipt: GENUINE, exif: "Canva" });
-  assert.equal(res.body.status, "Rejected");
+  assert.equal(res.body.status, "Need Review");
   assert.match(res.body.remarks, /edited with Canva/);
 });
 
-test("a receipt with no recognised payment mode or not paid to STI is rejected", async (t) => {
+test("a clear receipt not paid to STI is rejected; an unrecognised payment mode alone is only reviewed", async (t) => {
   const { res } = await upload(t, { receipt: "SARI-SARI STORE\nJUAN DELA CRUZ\nAMOUNT 5,000.00\nREF ABM-20-11111-VPN\nNOV 14, 2026" });
   assert.equal(res.body.status, "Rejected");
-  assert.match(res.body.remarks, /payment mode could not be recognised/);
   assert.match(res.body.remarks, /made to STI West Negros University/);
+  assert.match(res.body.remarks, /payment mode .* could not be recognised/);
+});
+
+test("a student with a receipt waiting for review cannot upload another", async (t) => {
+  const original = Payment.exists;
+  const { res } = await upload(t, { receipt: GENUINE, before: () => { Payment.exists = async (filter) => (filter.status ? { _id: "x" } : null); } });
+  Payment.exists = original;
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.message, /waiting for the cashier's review/);
 });
 
 test("a reference already used on another payment is rejected", async (t) => {
@@ -143,10 +155,10 @@ test("a term already cleared cannot be paid again", async (t) => {
   assert.match(res.body.message, /already cleared for Prelim/);
 });
 
-test("the reference and amount are read from the receipt; a receipt without a reference is rejected", async (t) => {
+test("a receipt whose reference cannot be read waits for the cashier's review", async (t) => {
   const { res } = await upload(t, { receipt: GENUINE.replace("TRANSACTION CODE ABM-20-11111-VPN", "") });
-  assert.equal(res.body.status, "Rejected");
-  assert.match(res.body.remarks, /No reference or transaction number/);
+  assert.equal(res.body.status, "Need Review");
+  assert.match(res.body.remarks, /No reference or transaction number could be read/);
 });
 
 test("paying more than the term due is approved for the full amount; the extra carries to the next term", async (t) => {

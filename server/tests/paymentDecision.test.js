@@ -60,27 +60,50 @@ test("approve when everything matches; the amount is what the receipt shows", ()
   assert.match(more.reasons[0], /carried to the next term/);
 });
 
-test("every other case is rejected, with each reason listed", () => {
-  const cases = [
-    [{ status: "failed" }, /could not be read/],
-    [{ detectedChannel: null }, /payment mode could not be recognised/],
-    [{ paidToSchool: false }, /made to STI West Negros University/],
-    [{ name: { status: "partial" } }, /Your name was not found/],
-    [{ reference: { status: "not_found" } }, /No reference or transaction number/],
-    [{ paidAmount: 3000 }, /less than the tuition due/],
-    [{ paidAmount: null }, /amount paid could not be read/],
-    [{ receiptDate: null }, /no readable date/],
-    [{ flags: [{ code: "duplicate_reference", message: "Reference used before." }] }, /Reference used before/],
-    [{ flags: [{ code: "fake_receipt", message: "The receipt is not genuine: sample." }] }, /not genuine/],
-    [{ flags: [{ code: "edited_image", message: "The image was edited with Photoshop." }] }, /Photoshop/],
-  ];
+const expectDecision = (cases, decision) => {
   for (const [overrides, reason] of cases) {
     const result = decidePayment(read(overrides), 5000, 20000);
-    assert.equal(result.decision, "reject", JSON.stringify(overrides));
+    assert.equal(result.decision, decision, JSON.stringify(overrides));
     assert.ok(result.reasons.some((text) => reason.test(text)), `${JSON.stringify(overrides)} -> ${result.reasons.join(" | ")}`);
   }
-  const many = decidePayment(read({ name: { status: "not_found" }, reference: { status: "not_found" } }), 5000, 20000);
-  assert.equal(many.reasons.length, 2, "all reasons are listed");
+};
+
+test("read clearly and definitely wrong: rejected", () => {
+  expectDecision([
+    [{ paidAmount: 3000 }, /less than the tuition due/],
+    [{ paidToSchool: false }, /made to STI West Negros University/],
+    [{ name: { status: "not_found" } }, /Your name was not found/],
+    [{ schoolTerm: { semester: "2nd Semester", schoolYear: "2025-2026" }, termMatches: false }, /not the current semester/],
+    [{ flags: [{ code: "duplicate_reference", message: "Reference used before." }] }, /Reference used before/],
+    [{ flags: [{ code: "old_receipt", message: "Dated May 2023." }] }, /May 2023/],
+    [{ flags: [{ code: "future_date", message: "Dated in the future." }] }, /future/],
+  ], "reject");
+});
+
+test("could not be verified (unreadable, blurry, missing detail, possibly fake): waits for the cashier", () => {
+  expectDecision([
+    [{ status: "failed" }, /could not be read automatically/],
+    [{ confidence: 30 }, /blurry or hard to read/],
+    [{ detectedChannel: null }, /payment mode .* could not be recognised/],
+    [{ name: { status: "partial" } }, /only be partly read/],
+    [{ reference: { status: "not_found" } }, /No reference or transaction number could be read/],
+    [{ paidAmount: null }, /amount paid could not be read/],
+    [{ receiptDate: null }, /date of the receipt could not be read/],
+    [{ flags: [{ code: "fake_receipt", message: "The receipt is not genuine: sample." }] }, /may not be genuine/],
+    [{ flags: [{ code: "edited_image", message: "The image was edited with Photoshop." }] }, /Photoshop/],
+    // On a blurry photo a missing name or payee may just be unreadable.
+    [{ confidence: 55, name: { status: "not_found" } }, /Your name was not found/],
+    [{ confidence: 55, paidToSchool: false }, /made to STI/],
+  ], "review");
+});
+
+test("a definite mismatch wins over a doubt; every reason is listed", () => {
+  const both = decidePayment(read({ paidAmount: 3000, reference: { status: "not_found" } }), 5000, 20000);
+  assert.equal(both.decision, "reject");
+  assert.equal(both.reasons.length, 2);
+  const doubts = decidePayment(read({ reference: { status: "not_found" }, receiptDate: null }), 5000, 20000);
+  assert.equal(doubts.decision, "review");
+  assert.equal(doubts.reasons.length, 2);
 });
 
 test("paying more than the whole balance is approved and leaves a negative balance (credit for next semester)", () => {

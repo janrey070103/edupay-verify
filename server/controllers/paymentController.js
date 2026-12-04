@@ -21,6 +21,8 @@ const peso = (amount) => new Intl.NumberFormat("en-PH", {
 }).format(amount);
 
 const sendError = (res, error) => {
+  // Expected refusals (e.g. already reviewed, reference used) carry their own status.
+  if (error?.status >= 400 && error.status < 500) return res.status(error.status).json({ message: error.message });
   if (/Transaction numbers are only allowed|replica set/i.test(error?.message || "")) {
     return res.status(503).json({ message: "Payment processing requires MongoDB transaction support." });
   }
@@ -143,6 +145,12 @@ const paymentContext = async (req, res) => {
   if (!isFullTuition && ledger[COVERAGE_FIELD[examCoverage]]) {
     res.status(409).json({ message: `You are already cleared for ${examCoverage}. Choose a term you have not paid yet.` }); return null;
   }
+  // One receipt at a time: while one waits for the cashier, another could pay
+  // the same term twice once both are approved.
+  if (await Payment.exists({ studentId: account.studentId, status: { $in: ["Pending", "Need Review"] } })) {
+    res.status(409).json({ message: "You have a receipt waiting for the cashier's review. You can upload another once it is approved or rejected.", underReview: true });
+    return null;
+  }
   return { account, isFullTuition, examCoverage, due: amountDue(ledger, { fullTuition: isFullTuition }), remaining };
 };
 
@@ -179,9 +187,6 @@ const createPayment = async (req, res) => {
     const context = await paymentContext(req, res);
     if (!context) return undefined;
     const { account, isFullTuition, examCoverage, due, remaining } = context;
-    if (isFullTuition && await Payment.exists({ studentId: account.studentId, paymentType: "Full Tuition", status: { $in: ["Pending", "Need Review"] } })) {
-      return res.status(409).json({ message: "You already have a full tuition payment being processed." });
-    }
 
     const draft = req.body.draftId ? takeDraft(req.body.draftId, req.user.id) : null;
     let receiptImage; let ocr;
@@ -238,6 +243,19 @@ const createPayment = async (req, res) => {
       const approved = await approveAutomatically(payment._id, auto.amount);
       if (approved) return res.status(201).json(approved);
       auto.reasons = ["The payment could not be applied to your account (it may already be fully paid)."];
+    } else if (auto.decision === "review") {
+      // Could not be verified automatically: the cashier approves or rejects it.
+      const waiting = await Payment.findOneAndUpdate({ _id: payment._id, status: "Pending" },
+        { $set: { status: "Need Review", remarks: `Waiting for the cashier's review: ${auto.reasons.join(" ")}` } },
+        { returnDocument: "after" });
+      await Notification.create([
+        { studentId: account.studentId, studentName: account.name, recipientRole: "student", title: "Payment Under Review",
+          message: `Your receipt for ${payment.paymentDescription} could not be verified automatically, so the cashier will check it. You will be notified once it is approved or rejected.` },
+        { studentId: account.studentId, studentName: account.name, recipientRole: "cashier", title: "Receipt Needs Review",
+          link: `/verify-payments?review=${payment._id}`,
+          message: `${account.name} (${account.studentId}): ${payment.paymentDescription}. ${auto.reasons.join(" ")}` },
+      ]);
+      return res.status(201).json(waiting || payment);
     }
     const remarks = `Rejected automatically: ${auto.reasons.join(" ")} If you believe this is a mistake, upload a clearer photo of the original receipt or contact the cashier.`;
     const rejected = await Payment.findOneAndUpdate({ _id: payment._id, status: "Pending" },
@@ -248,6 +266,64 @@ const createPayment = async (req, res) => {
       recipientRole: "student", title: "Payment Rejected", message: remarks });
     return res.status(201).json(rejected || payment);
   } catch (error) { return sendError(res, error); }
+};
+
+/**
+ * PATCH /api/payments/:id/review  (cashier)
+ * A receipt the OCR could not verify: the cashier checks the image and
+ *   { action: "approve", amount, referenceNumber? }  - applied to the ledger and
+ *     permits exactly like an automatic approval;
+ *   { action: "reject", reason }                      - the student is told why.
+ */
+const reviewPayment = async (req, res) => {
+  const { action } = req.body;
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: "Payment not found." });
+  if (!["approve", "reject"].includes(action)) return res.status(400).json({ message: "Choose approve or reject." });
+  const cashier = await User.findById(req.user.id).select("name").lean();
+  const cashierName = cashier?.name || "the cashier";
+
+  if (action === "reject") {
+    const reason = String(req.body.reason || "").trim();
+    if (reason.length < 5) return res.status(400).json({ message: "Write the reason for rejecting the receipt (at least 5 characters)." });
+    const remarks = `Rejected by the cashier: ${reason.slice(0, 500)}`;
+    const rejected = await Payment.findOneAndUpdate({ _id: req.params.id, status: "Need Review" },
+      { $set: { status: "Rejected", remarks, rejectionReason: "other", approvedBy: req.user.id,
+        reviewedBy: cashierName, reviewedAt: new Date() } },
+      { returnDocument: "after" });
+    if (!rejected) return res.status(409).json({ message: "This receipt was already reviewed. Refresh the list." });
+    await Notification.create({ studentId: rejected.studentId, studentName: rejected.studentName, recipientRole: "student",
+      title: "Payment Rejected", message: `${remarks} Upload a new receipt for ${rejected.paymentDescription || "your payment"}.` });
+    return res.json(rejected);
+  }
+
+  const amount = Math.round(Number(req.body.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
+    return res.status(400).json({ message: "Enter the amount shown on the receipt." });
+  }
+  const referenceNumber = String(req.body.referenceNumber || "").replace(/\s+/g, " ").trim().slice(0, 40);
+  const refKey = referenceKey(referenceNumber);
+  const session = await mongoose.startSession();
+  try {
+    let approved = null;
+    await session.withTransaction(async () => {
+      const current = await Payment.findOne({ _id: req.params.id, status: "Need Review" }).session(session);
+      if (!current) { const gone = new Error("This receipt was already reviewed. Refresh the list."); gone.status = 409; throw gone; }
+      if (refKey.length >= 4 && await Payment.exists({ _id: { $ne: current._id }, referenceKey: refKey, status: { $ne: "Rejected" } }).session(session)) {
+        const used = new Error(`Reference ${referenceNumber} was already used on another payment.`); used.status = 409; throw used;
+      }
+      const reference = referenceNumber ? { referenceNumber, invoiceNumber: referenceNumber, referenceKey: refKey.length >= 4 ? refKey : undefined } : {};
+      approved = await Payment.findOneAndUpdate({ _id: current._id, status: "Need Review" },
+        { $set: { status: "Approved", amount, amountStatus: "Confirmed by Cashier", approvedBy: req.user.id, approvedAt: new Date(),
+          reviewedBy: cashierName, reviewedAt: new Date(), remarks: `Approved by the cashier after review (${cashierName}).`, ...reference } },
+        { returnDocument: "after", session, runValidators: true });
+      await refuseIfFullyPaid(approved.studentId, session, "The student's tuition is already fully paid. Reject this receipt instead.");
+      await updateLedgerAndPermits(approved, session);
+      await Notification.create([{ studentId: approved.studentId, studentName: approved.studentName, recipientRole: "student",
+        title: "Payment Approved",
+        message: `Your payment of ${peso(amount)} for ${approved.paymentDescription || "payment"} was checked and approved by the cashier.` }], { session });
+    });
+    return res.json(approved);
+  } catch (error) { return sendError(res, error); } finally { await session.endSession(); }
 };
 
 const STATUSES = ["Pending", "Approved", "Rejected", "Need Review", "Direct Payment"];
@@ -351,4 +427,4 @@ const getPaymentSummary = async (req, res) => {
 // createPayment and services/paymentDecision.js); there is no manual review
 // and no cashier-recorded (direct) payment.
 
-module.exports = { readReceipt, createPayment, getPayments, getPaymentSummary, approveAutomatically };
+module.exports = { readReceipt, createPayment, getPayments, getPaymentSummary, approveAutomatically, reviewPayment };

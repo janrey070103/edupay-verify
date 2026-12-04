@@ -32,12 +32,13 @@ test("names: a misread letter and a missing extension still match", () => {
 });
 
 test("an STI invoice for this semester counts as dated; one for another term is rejected", () => {
-  const base = { status: "read", flags: [], detectedChannel: "sti", paidToSchool: true, name: { status: "matched" },
+  const base = { status: "read", confidence: 80, flags: [], detectedChannel: "sti", paidToSchool: true, name: { status: "matched" },
     reference: { status: "matched" }, paidAmount: 9896.12, receiptDate: null, schoolTerm: { semester: "1st Semester", schoolYear: "2026-2027" } };
   assert.equal(decidePayment({ ...base, termMatches: true }, 9896.12, 9896.12).decision, "approve");
   const other = decidePayment({ ...base, termMatches: false }, 9896.12, 9896.12);
   assert.equal(other.decision, "reject");
   assert.match(other.reasons.join(" "), /not the current semester/);
   const undated = decidePayment({ ...base, schoolTerm: null, termMatches: undefined }, 9896.12, 9896.12);
-  assert.match(undated.reasons.join(" "), /no readable date/);
+  assert.equal(undated.decision, "review", "no date and no SY/TERM: the cashier checks it");
+  assert.match(undated.reasons.join(" "), /date of the receipt could not be read/);
 });

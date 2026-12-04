@@ -80,6 +80,8 @@ export default function UploadReceipt() {
       text: submitted.autoDecision?.reasons?.[0] || "Your receipt was checked and approved automatically." }
       : submitted.status === "Rejected" ? { tone: "red", title: "Receipt rejected",
         text: submitted.remarks || "The receipt does not match this payment." }
+      : submitted.status === "Need Review" ? { tone: "amber", title: "Pending cashier review",
+        text: `Your receipt could not be verified automatically, so the cashier will check it. You will be notified once it is approved or rejected. ${submitted.autoDecision?.reasons?.length ? `Why: ${submitted.autoDecision.reasons.join(" ")}` : ""}` }
       : { tone: "amber", title: "Receipt received", text: "Your receipt is being checked." };
     const tones = { green: "border-green-200 text-green-800", red: "border-red-200 text-red-700", amber: "border-amber-200 text-amber-800" };
     return <section className={`w-full rounded-xl border bg-white p-5 shadow-sm ${tones[outcome.tone].split(" ")[0]}`} aria-live="polite">
@@ -91,12 +93,24 @@ export default function UploadReceipt() {
       <div className="flex justify-between gap-4"><dt>Amount paid (from receipt)</dt><dd className="font-semibold">{submitted.ocrAmount != null ? peso(submitted.ocrAmount) : "Not read"}</dd></div>
       <div className="flex justify-between gap-4"><dt>Tuition due for this payment</dt><dd className="font-semibold">{peso(submitted.autoDecision?.amountDue ?? 0)}</dd></div>
       <div className="flex justify-between gap-4"><dt>Reference no.</dt><dd className="text-right font-semibold">{submitted.referenceNumber || "—"}</dd></div>
-      <div className="flex justify-between gap-4"><dt>Status</dt><dd className="font-semibold">{submitted.status}</dd></div>
+      <div className="flex justify-between gap-4"><dt>Status</dt><dd className="font-semibold">{submitted.status === "Need Review" ? "Pending cashier review" : submitted.status}</dd></div>
     </dl>
     <ReceiptCheckSummary ocr={submitted.ocr} />
     <Link to="/history" className="mt-6 inline-flex min-h-11 items-center rounded-lg bg-sti-blue px-5 font-bold text-white">View payment history</Link>
   </section>;
   }
+
+  // A receipt is waiting for the cashier's review: one at a time.
+  if (ledger?.tentative?.count > 0) return <section className="w-full rounded-xl border border-amber-200 bg-white p-5 shadow-sm" aria-live="polite">
+    <h2 className="text-xl font-bold text-amber-800">Receipt pending cashier review</h2>
+    <p className="mt-2 text-sm text-gray-600">
+      Your last receipt could not be verified automatically, so the cashier is checking it. You can upload another receipt once it is
+      approved or rejected. You will get a notification.
+    </p>
+    <div className="mt-6 flex flex-wrap gap-3">
+      <Link to="/history" className="inline-flex min-h-11 items-center rounded-lg bg-sti-blue px-5 font-bold text-white">View payment history</Link>
+    </div>
+  </section>;
 
   if (fullyPaid) return <section className="w-full rounded-xl border border-green-200 bg-white p-5 shadow-sm" aria-live="polite">
     <h2 className="text-xl font-bold text-green-800">Your tuition is fully paid</h2>

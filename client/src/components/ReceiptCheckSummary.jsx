@@ -57,7 +57,7 @@ const ReceiptCheckSummary = ({ ocr, detailed = false, claimedAmount, referenceNu
         </div>
       )}
       {!detailed && !failed && (
-        <p className="mt-2 text-xs text-gray-500">This is an automatic check to speed up review. The cashier still confirms every payment.</p>
+        <p className="mt-2 text-xs text-gray-500">What the automatic check found on your receipt. A receipt it cannot fully verify is checked by the cashier.</p>
       )}
       {detailed && flags.length > 0 && (
         <ul className="mt-3 space-y-2" aria-label="Warnings">
