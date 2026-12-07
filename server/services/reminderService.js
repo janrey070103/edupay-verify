@@ -1,11 +1,10 @@
 const Notification = require("../Models/Notification");
 const { MISSING_PROCTOR } = require("./examSections");
-const TermSchedule = require("../Models/TermSchedule");
+const { rosterForExam } = require("./examRoster");
 const Ledger = require("../Models/Ledger");
 const Exam = require("../Models/Exam");
 const User = require("../Models/User");
-const { courseScope, codePattern } = require("../utils/adminScope");
-const { allCourses } = require("./catalogService");
+const { courseScope } = require("../utils/adminScope");
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -37,40 +36,55 @@ const insertOnce = async (docs) => {
   }
 };
 
-const departmentPatterns = async (departments) => {
-  return (await allCourses()).filter((course) => departments.includes(course.department))
-    .map((course) => codePattern(course.code));
+// Student exam reminders, from the exams the Admin scheduled (sent once each):
+//   - "Exam Coming Up - Not Cleared": up to 3 days before, to students of the
+//     exam's section who have not paid that term yet (how to get the permit);
+//   - "Exam Tomorrow": the day before, from 7 AM, to every student of the
+//     section: subject, time, room, and a reminder to bring the permit QR.
+const TOMORROW_FROM_HOUR = 7;
+const TERM_LABEL = { Prelim: "Prelim", Midterm: "Midterm", PreFinal: "Pre-Final", Final: "Final" };
+const dayNumber = (date) => { const [y, m, d] = manilaDayKey(date).split("-").map(Number); return Date.UTC(y, m - 1, d) / DAY; };
+const manilaHour = (date) => Number(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Manila", hour: "numeric", hourCycle: "h23" }).format(date));
+const examTime = (exam) => {
+  const hm = (value) => { const [h, m] = String(value).split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+  return exam.startTime && exam.endTime ? `${hm(exam.startTime)} – ${hm(exam.endTime)}` : exam.schedule || "";
 };
 
-// Students whose term exam is within 3 days and who are not cleared for it.
 const studentExamReminders = async (now = new Date()) => {
-  const schedules = await TermSchedule.find({
-    examDate: { $gte: new Date(now.getTime() - DAY), $lte: new Date(now.getTime() + STUDENT_DAYS_BEFORE * DAY) },
-  }).lean();
+  const today = dayNumber(now);
+  const exams = await Exam.find({ status: { $ne: "Cancelled" }, course: { $exists: true, $ne: null },
+    examDate: { $gte: new Date(now.getTime() - DAY), $lte: new Date(now.getTime() + (STUDENT_DAYS_BEFORE + 1) * DAY) } }).lean();
   const docs = [];
-  for (const schedule of schedules) {
-    if (manilaDayKey(new Date(schedule.examDate)) < manilaDayKey(now)) continue;
-    const studentQuery = { role: "student", isActive: { $ne: false }, verificationStatus: "verified",
-      semester: schedule.semester, schoolYear: schedule.schoolYear };
-    if (schedule.department) {
-      studentQuery.course = { $in: await departmentPatterns([schedule.department]) };
-    } else {
-      // A school-wide date applies only where the department has no date of its own.
-      const own = await TermSchedule.distinct("department", { semester: schedule.semester,
-        schoolYear: schedule.schoolYear, examType: schedule.examType, department: { $ne: null } });
-      if (own.length) studentQuery.$nor = [{ course: { $in: await departmentPatterns(own) } }];
-    }
-    const students = await User.find(studentQuery).select("studentId name").lean();
+  for (const exam of exams) {
+    const daysLeft = dayNumber(new Date(exam.examDate)) - today;
+    if (daysLeft < 1 || daysLeft > STUDENT_DAYS_BEFORE) continue; // tomorrow up to 3 days ahead
+    // eslint-disable-next-line no-await-in-loop
+    const groups = await rosterForExam(exam);
+    const students = groups.flatMap((group) => group.students.map((student) => ({ ...student, group })));
     if (!students.length) continue;
+    // eslint-disable-next-line no-await-in-loop
     const cleared = new Set(await Ledger.distinct("studentId", {
-      studentId: { $in: students.map((student) => student.studentId) }, [TERM_FIELD[schedule.examType]]: true,
-    }));
-    students.filter((student) => !cleared.has(student.studentId)).forEach((student) => docs.push({
-      studentId: student.studentId, studentName: student.name, recipientRole: "student",
-      title: "Exam Coming Up - Not Cleared",
-      message: `Your ${schedule.examType} exam is on ${phDate(schedule.examDate)}. You are not yet cleared to take it. Upload your payment receipt or pay at the cashier.`,
-      dedupeKey: `exam-due:${schedule._id}:${student.studentId}`,
-    }));
+      studentId: { $in: students.map((student) => student.studentId) }, [TERM_FIELD[exam.examType]]: true }));
+    const what = `${TERM_LABEL[exam.examType] || exam.examType} exam for ${exam.subject} (${exam.subjectCode})`;
+    const when = `${phDate(exam.examDate)}, ${examTime(exam)}`;
+    for (const student of students) {
+      const paid = cleared.has(student.studentId);
+      const where = `Section ${student.group.name}${student.group.room ? `, Room ${student.group.room}` : ""}`;
+      if (!paid) {
+        docs.push({ studentId: student.studentId, studentName: student.name, recipientRole: "student",
+          title: "Exam Coming Up - Not Cleared",
+          message: `Your ${what} is on ${when} (${where}). You are not yet cleared to take it: upload your ${TERM_LABEL[exam.examType] || exam.examType} payment receipt to get your exam permit.`,
+          dedupeKey: `exam-due:${exam._id}:${student.studentId}` });
+      }
+      if (daysLeft === 1 && manilaHour(now) >= TOMORROW_FROM_HOUR) {
+        docs.push({ studentId: student.studentId, studentName: student.name, recipientRole: "student",
+          title: "Exam Tomorrow",
+          message: `Tomorrow: ${what}, ${when}. ${where}. ${paid
+            ? "Bring your exam permit QR (Exam Permit page) for the proctor to scan."
+            : "You are not yet cleared: upload your payment receipt today to get your exam permit."}`,
+          dedupeKey: `exam-tomorrow:${exam._id}:${student.studentId}` });
+      }
+    }
   }
   return insertOnce(docs);
 };

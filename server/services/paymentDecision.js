@@ -67,8 +67,24 @@ const decidePayment = (ocr, due, remaining = due) => {
     (clear ? reject : review).push("The receipt does not show that the payment was made to STI West Negros University.");
   }
 
+  // The five main values must all be on the receipt: Student ID, name, amount,
+  // reference number and payment date. A missing one cannot be checked (review);
+  // a different one is a mismatch (reject).
+  if (ocr.idMismatch) reject.push(`The receipt is for Student ID ${ocr.idMismatch}, not yours.`);
+  else if (ocr.studentId?.status !== "matched" && !ocr.nameUnreadable) {
+    review.push(ocr.studentId?.status === "partial"
+      ? "Your Student ID could only be partly read on the receipt."
+      : ocr.payerNamePrinted === false
+        ? "The receipt does not show your Student ID (bank and e-wallet transfers do not), so the cashier will confirm it."
+        : "Your Student ID was not found on the receipt.");
+  }
   if (ocr.name?.status === "partial") review.push("Your name could only be partly read on the receipt.");
-  else if (ocr.name?.status !== "matched") (clear ? reject : review).push("Your name was not found on the receipt.");
+  else if (ocr.name?.status !== "matched") {
+    if (ocr.nameUnreadable) review.push("The student ID and name on the receipt could not be read.");
+    // e.g. a GCash bank-transfer screenshot: it shows only the payee (STI), not who paid.
+    else if (ocr.payerNamePrinted === false) review.push("The receipt does not show who paid (no sender name), so the cashier will confirm it is yours.");
+    else (clear ? reject : review).push("Your name was not found on the receipt.");
+  }
 
   if (ocr.reference?.status !== "matched") review.push("No reference or transaction number could be read on the receipt.");
 
@@ -85,12 +101,19 @@ const decidePayment = (ocr, due, remaining = due) => {
     review.push("The date of the receipt could not be read.");
   }
 
-  return finish(reject, review, due, remaining, paid);
+  return finish(reject, review, due, remaining, paid, ocr.textOverlap || []);
 };
 
-const finish = (reject, review, due, remaining, paid) => {
+const finish = (reject, review, due, remaining, paid, overlap = []) => {
   const unique = (list) => [...new Set(list)];
-  if (reject.length) return { decision: "reject", reasons: unique([...reject, ...review]), amount: paid ?? due };
+  // Overlapping print makes every reading doubtful, a "mismatch" included (it
+  // may be a misread): the cashier checks it, with all the findings listed.
+  if (overlap.length) {
+    return { decision: "review", amount: paid ?? due,
+      reasons: unique([`Some printed text overlaps on the receipt (${/^the /.test(overlap[0]) ? overlap[0] : `e.g. "${overlap[0]}"`}), so it could not be read reliably.`, ...reject, ...review]) };
+  }
+  // A rejected receipt is not sent to the cashier: leave out "the cashier will confirm it".
+  if (reject.length) return { decision: "reject", reasons: unique([...reject, ...review.filter((reason) => !reason.includes("the cashier will confirm"))]), amount: paid ?? due };
   if (review.length) return { decision: "review", reasons: unique(review), amount: paid ?? due };
   return { decision: "approve", amount: paid,
     reasons: [paid > remaining + 0.005

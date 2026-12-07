@@ -65,6 +65,6 @@ test("exam time: every exam lasts 1 hour 30 minutes; the end time is automatic",
   assert.equal(endTimeFor("23:00"), "", "must end the same day");
   assert.equal(scheduleFromTimes("13:30", endTimeFor("13:30")), "1:30 PM – 3:00 PM");
   assert.equal(examTimeProblem({ startTime: "13:30" }), null);
-  assert.match(examTimeProblem({ startTime: "" }), /start time/);
-  assert.match(examTimeProblem({ startTime: "23:00" }), /same day/);
+  assert.match(examTimeProblem({ startTime: "" }), /time slot/);
+  assert.match(examTimeProblem({ startTime: "23:00" }), /time slots/);
 });

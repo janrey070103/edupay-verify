@@ -1,6 +1,7 @@
 import { channelLabel } from "../../utils/paymentChannels";
 import Modal from "./Modal";
 import StatusBadge from "./StatusBadge";
+import { verifiedAt, verifiedBy } from "../../utils/paymentVerification";
 
 const datePH = (value) => value ? new Intl.DateTimeFormat("en-PH", {
   timeZone: "Asia/Manila", dateStyle: "medium", timeStyle: "short",
@@ -14,13 +15,14 @@ export default function PaymentDetailsModal({ isOpen, onClose, payment }) {
     ["Payment description", payment.paymentDescription],
     ["Payment mode", payment.paymentMethod === "direct" ? "Cash at cashier (direct)" : channelLabel(payment.paymentChannel)],
     ["Actual amount paid", payment.status === "Approved" && payment.amount != null && Number.isFinite(Number(payment.amount))
-      ? peso(payment.amount) : "Awaiting cashier verification"],
+      ? peso(payment.amount) : payment.status === "Rejected" ? "Not credited (rejected)" : "Awaiting cashier verification"],
     ["Transaction date", datePH(payment.receiptDate || payment.createdAt)],
     ["Reference number", payment.referenceNumber || payment.invoiceNumber || "—"],
     ["Exam coverage", payment.examCoverage || "—"],
-    ["Verified at", datePH(payment.approvedAt)],
-    // The cashier's name and employee ID (never the internal database ID).
-    ["Verified by", payment.approvedByName || (payment.approvedBy ? "Cashier" : "—")],
+    // Approved or rejected: when, and by the automatic check or the cashier
+    // (name and employee ID, never the internal database ID).
+    ["Verified at", verifiedAt(payment) ? datePH(verifiedAt(payment)) : "Waiting for the cashier"],
+    ["Verified by", verifiedBy(payment) || "Waiting for the cashier"],
   ];
   return <Modal isOpen={isOpen} onClose={onClose} title="Payment Details">
     <div className="space-y-4">

@@ -2,6 +2,7 @@
 // section's room and proctor, and every student who takes it (with a column
 // for the student's signature) plus the proctor's signature line.
 import { pdfDate } from "./pdfReport.js";
+import { examTimeText } from "./examTime.js";
 
 const SCHOOL = "STI West Negros University";
 const TERM = { Prelim: "Prelim", Midterm: "Midterm", PreFinal: "Pre-Finals", Final: "Finals" };
@@ -35,7 +36,7 @@ export const downloadRosterPdf = async (rosters, { onlySection, fileName = "exam
         .text(`${exam.subjectCode} — ${exam.subject}`, margin, 76, { maxWidth: width - margin * 2 });
       const info = [
         ["Exam", `${TERM[exam.examType] || exam.examType} exam`],
-        ["Date & time", `${pdfDate(exam.examDate)} · ${exam.schedule || ""}`],
+        ["Date & time", `${pdfDate(exam.examDate)} · ${examTimeText(exam)}`],
         ["Section", `${section.name}${exam.courseYear ? ` (${exam.course}, ${YEAR[exam.courseYear] || ""})` : ""}`],
         ["Room", section.room || "—"],
         ["Proctor", section.proctorName || "Not assigned yet"],
@@ -97,7 +98,7 @@ export const downloadAttendancePdf = async (attendances, { fileName = "exam-atte
     doc.text(`Generated ${pdfDate(new Date(), true)}`, width - margin, 39, { align: "right" });
     doc.setTextColor(20).setFont("helvetica", "bold").setFontSize(15).text(`${exam.subjectCode} — ${exam.subject}`, margin, 76, { maxWidth: width - margin * 2 });
     const info = [
-      ["Exam", `${TERM[exam.examType] || exam.examType} exam · ${pdfDate(exam.examDate)} · ${exam.schedule || ""}`],
+      ["Exam", `${TERM[exam.examType] || exam.examType} exam · ${pdfDate(exam.examDate)} · ${examTimeText(exam)}`],
       ["Section", section.name], ["Room", section.room || "—"], ["Proctor", section.proctorName || "Not assigned"],
       ["Attendance", `${section.present} present · ${section.absent} absent · ${section.students.length} students`],
     ];

@@ -1,3 +1,5 @@
+import { examTimeText } from "./examTime.js";
+
 // Date helpers for the exam calendars (Philippine time).
 export const dayKey = (value) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(value));
 
@@ -33,6 +35,7 @@ export const examIsDone = (event, now = new Date()) => {
   return nowTime >= event.endTime;
 };
 
-export const timeRange = (event) => (event.startTime && event.endTime ? `${event.startTime} – ${event.endTime}` : event.schedule || "—");
+// Always 12-hour ("1:30 PM – 3:00 PM"), never military time.
+export const timeRange = (event) => examTimeText(event);
 export const yearLabel = (n) => (n ? `${({ 1: "1st", 2: "2nd", 3: "3rd" })[Number(n)] || `${n}th`} year` : "All years");
 export const TERM_LABELS = { Prelim: "Prelim", Midterm: "Midterm", PreFinal: "Pre-Finals", Final: "Finals" };

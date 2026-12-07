@@ -76,7 +76,7 @@ const upload = async (t, { receipt, ledger = null, body = {}, earlier = [], exif
 };
 
 const GENUINE = "PALAWAN EXPRESS PERA PADALA\nSEND MONEY FORM\nSENDER: DELA CRUZ, JUAN\nRECEIVER: STI WEST NEGROS UNIVERSITY\n"
-  + "AMOUNT 5,000.00\nTRANSACTION CODE ABM-20-11111-VPN\nDATE: NOV 14, 2026";
+  + "MESSAGE: TUITION 12-3456-789\nAMOUNT 5,000.00\nTRANSACTION CODE ABM-20-11111-VPN\nDATE: NOV 14, 2026";
 
 test("a genuine receipt (name, reference, tuition due, paid to STI, dated) is approved automatically, and the mode is read from it", async (t) => {
   const { res, created, live, permits, notices } = await upload(t, { receipt: GENUINE });
@@ -104,6 +104,7 @@ test("sample and demo receipts (possibly fake) wait for the cashier's review", a
   assert.match(res.body.remarks, /may not be genuine/);
   assert.deepEqual(permits, [], "nothing is applied until the cashier approves");
   assert.deepEqual(notices.map((n) => [n.recipientRole, n.title]), [["student", "Payment Under Review"], ["cashier", "Receipt Needs Review"]]);
+  assert.match(notices[0].message, /Reason: The receipt may not be genuine/, "the student is told why it needs review");
   assert.match(notices[1].link, /^\/verify-payments\?review=/);
 });
 
@@ -132,7 +133,8 @@ test("a reference already used on another payment is rejected", async (t) => {
   const { res } = await upload(t, { receipt: GENUINE,
     earlier: [{ studentId: "19-1111-222", createdAt: new Date("2026-10-01"), status: "Approved" }] });
   assert.equal(res.body.status, "Rejected");
-  assert.match(res.body.remarks, /already used by another student/);
+  assert.match(res.body.remarks, /already used by another student on Oct 1, 2026/);
+  assert.doesNotMatch(res.body.remarks, /19-1111-222|clearer photo/, "never the other student's ID");
 });
 
 test("full tuition: the remaining balance is due; a smaller receipt is rejected", async (t) => {

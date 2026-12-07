@@ -54,7 +54,7 @@ const Statement = ({ ledger }) => {
 };
 
 /**
- * Tuition Ledger: a live donut of paid vs not paid, the semester statement
+ * Tuition Ledger: a live donut of paid, pending and not paid, the semester statement
  * and the next payment due.
  * Refreshes every 30 s, when the tab regains focus, and when a notification
  * arrives (e.g. "Payment Approved").
@@ -89,7 +89,11 @@ export default function StudentLedger() {
   const total = Math.max(0, Number(ledger?.totalTuition) || 0);
   const paid = Math.min(total, Math.max(0, Number(ledger?.paidAmount) || 0));
   const remaining = Math.max(0, Number(ledger?.remainingBalance ?? total - paid) || 0);
-  const unpaid = remaining;
+  // Receipts the cashier is still reviewing: not yet counted as paid.
+  const pending = Math.min(remaining, Math.max(0, Number(ledger?.tentative?.amount) || 0));
+  const pendingCount = ledger?.tentative?.count || 0;
+  const unread = ledger?.tentative?.unreadCount || 0;
+  const unpaid = Math.max(0, remaining - pending);
   const terms = ledger?.terms || { Prelim: ledger?.prelim, Midterm: ledger?.midterm, PreFinal: ledger?.preFinal, Final: ledger?.final };
   const next = ledger?.nextPayment;
 
@@ -112,15 +116,26 @@ export default function StudentLedger() {
           </div>
           <div className="min-w-0 lg:col-span-3">
             <div>
-              <TuitionDonut paid={paid} unpaid={unpaid} total={total}
+              <TuitionDonut paid={paid} pending={pending} unpaid={unpaid} total={total}
                 centerNote={ledger.fullyPaid ? "paid in full ✓" : "paid"}
                 centerSub={Number(ledger.remainingBalance) < 0 ? `Balance ${signedPeso(ledger.remainingBalance)}` : ""} />
             </div>
 
             <Statement ledger={ledger} />
 
-            {next && (
+            {(next || pendingCount > 0) && (
               <div className="mt-5 flex flex-wrap justify-center gap-2">
+                {pendingCount > 0 && (
+                  <div className="w-full max-w-xs rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-center">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Pending</p>
+                    {pending > 0 && <p className="mt-0.5 text-base font-black text-gray-900">{peso(pending)}</p>}
+                    <p className="text-xs text-gray-600">
+                      {pendingCount === 1 ? "1 receipt is" : `${pendingCount} receipts are`} being reviewed by the cashier.
+                      {unread > 0 && ` The amount on ${unread === 1 ? "1 receipt" : `${unread} receipts`} still has to be confirmed.`}
+                    </p>
+                  </div>
+                )}
+                {next && (
                 <div className="w-full max-w-xs rounded-lg border border-gray-100 bg-gray-50/80 px-4 py-3 text-center">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Next payment</p>
                   <p className="mt-0.5 text-base font-black text-gray-900">{peso(next.amount)}</p>
@@ -128,6 +143,7 @@ export default function StudentLedger() {
                     to be cleared for {TERMS.find((term) => term.key === next.term)?.label || next.term} (tuition split over 4 terms)
                   </p>
                 </div>
+                )}
               </div>
             )}
           </div>

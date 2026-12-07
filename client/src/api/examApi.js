@@ -76,3 +76,6 @@ export const getTeacherExamCalendar = async () => (await API.get("/exams/teacher
 export const getExamRoster = async (examId) => (await API.get(`/exams/${examId}/roster`)).data;
 // Admin: each section's students marked present (permit verified) or absent.
 export const getExamAttendance = async (examId) => (await API.get(`/exams/${examId}/attendance`)).data;
+
+// Admin: what is already taken on a day (time slots, rooms, proctors), in every department.
+export const getExamBookings = async (params) => (await API.get("/exams/bookings", { params })).data;

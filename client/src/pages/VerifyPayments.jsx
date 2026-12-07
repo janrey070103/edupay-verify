@@ -14,6 +14,7 @@ import PaidViaSelect from "../components/ui/PaidViaSelect";
 import DateRangeFilter from "../components/ui/DateRangeFilter";
 import PdfButton from "../components/ui/PdfButton";
 import { downloadReportPdf, fetchAllRows, pdfDate, pdfPeso } from "../utils/pdfReport";
+import { pastSemesters, semesterLabel, semesterOf, semesterValue } from "../utils/semester";
 
 // Receipts are approved or rejected automatically when the student uploads
 // them (name, reference number, tuition due, genuine receipt paid to STI).
@@ -180,10 +181,24 @@ const VerifyPayments = () => {
     rows: payments, meta, limit, loading, fetching, error, filters, sort, order,
     setFilter, setSorting, setDateRange, setPage, setLimit, refresh,
   } = usePaginated(
-    ({ status, ...params }) => getPayments({ ...params, status: status || ALL_STATUSES }),
-    { initialLimit: 20, initialFilters: { status: "", from: "", to: "", channel: "" }, initialSort: "createdAt", initialOrder: "desc" }
+    ({ status, period, semester, ...params }) => getPayments({ ...params, status: status || ALL_STATUSES, period,
+      ...(period === "archived" ? { semester: semester || semesterValue(pastSemesters(1)[0]) } : {}) }),
+    { initialLimit: 20, initialFilters: { status: "", from: "", to: "", channel: "", period: "current", semester: "" },
+      initialSort: "createdAt", initialOrder: "desc" }
   );
-  const filter = (FILTERS.find(([, status]) => status === filters.status) || FILTERS[0])[0];
+  // Payments are archived automatically when a semester ends; receipts still
+  // waiting for review stay in "This semester" until they are decided.
+  const archived = filters.period === "archived";
+  const shownFilters = archived ? FILTERS.filter(([, status]) => status !== "Need Review") : FILTERS;
+  const filter = (shownFilters.find(([, status]) => status === filters.status) || shownFilters[0])[0];
+  const current = semesterOf();
+  const past = pastSemesters(6);
+  const archiveChoice = filters.semester || semesterValue(past[0]);
+  const archiveLabel = archiveChoice === "all" ? "All past semesters" : semesterLabel(past.find((item) => semesterValue(item) === archiveChoice) || past[0]);
+  const showPeriod = (period) => {
+    setFilter("period", period);
+    if (period === "archived" && filters.status === "Need Review") setFilter("status", "");
+  };
 
   // New decisions appear without reloading the page.
   useEffect(() => {
@@ -237,8 +252,34 @@ const VerifyPayments = () => {
     <div>
       {error && <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
 
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+        <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-1" role="radiogroup" aria-label="Semester">
+          {[["current", `This semester · ${semesterLabel(current)}`], ["archived", "Archive"]].map(([period, label]) => (
+            <button key={period} type="button" role="radio" aria-checked={filters.period === period} onClick={() => showPeriod(period)}
+              className={`min-h-10 rounded-md px-4 text-sm font-bold transition ${filters.period === period ? "bg-white text-sti-blue shadow-sm" : "text-gray-500 hover:text-gray-700"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {archived && (
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold text-gray-500">Archived semester</span>
+            <select value={archiveChoice} onChange={(e) => setFilter("semester", e.target.value)}
+              className="min-h-11 rounded-lg border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-700 focus:border-sti-blue focus:outline-none focus:ring-2 focus:ring-sti-blue/20">
+              {past.map((item) => <option key={semesterValue(item)} value={semesterValue(item)}>{semesterLabel(item)}</option>)}
+              <option value="all">All past semesters</option>
+            </select>
+          </label>
+        )}
+      </div>
+      <p className="mb-4 text-xs text-gray-500">
+        {archived
+          ? `Archived payments from ${archiveLabel}: read-only records kept for reference and reports.`
+          : "Payments are archived automatically when the semester ends. Receipts waiting for review stay here until they are approved or rejected."}
+      </p>
+
       <div className="mb-6 flex flex-wrap gap-2">
-        {FILTERS.map(([label, status]) => (
+        {shownFilters.map(([label, status]) => (
           <button key={label} type="button" onClick={() => setFilter("status", status)}
             className={[
               "inline-flex min-h-11 items-center rounded-lg px-4 py-2.5 text-sm font-bold transition focus:outline-none focus:ring-2 focus:ring-sti-blue/20",
@@ -255,7 +296,8 @@ const VerifyPayments = () => {
         <DateRangeFilter label="Submitted" from={filters.from} to={filters.to} onChange={setDateRange} />
         <PdfButton className="ml-auto" onExport={async () => {
           // Every decision matching the filters, with the reasons.
-          const params = { status: filters.status || ALL_STATUSES, ...(filters.channel ? { channel: filters.channel } : {}),
+          const params = { status: filters.status || ALL_STATUSES, period: filters.period, ...(archived ? { semester: archiveChoice } : {}),
+            ...(filters.channel ? { channel: filters.channel } : {}),
             ...(filters.from ? { from: filters.from } : {}), ...(filters.to ? { to: filters.to } : {}), sort, order };
           const rows = await fetchAllRows(getPayments, params);
           const approved = rows.filter((p) => p.status === "Approved");
@@ -263,7 +305,7 @@ const VerifyPayments = () => {
             title: "Payment Verification Report",
             fileName: "payment-verification",
             details: [
-              `Status: ${filter} · Paid via: ${filters.channel ? channelLabel(filters.channel) : "All"}`,
+              `${archived ? `Archive: ${archiveLabel}` : `Semester: ${semesterLabel(current)}`} · Status: ${filter} · Paid via: ${filters.channel ? channelLabel(filters.channel) : "All"}`,
               filters.from || filters.to ? `Submitted: ${filters.from ? pdfDate(filters.from) : "start"} to ${filters.to ? pdfDate(filters.to) : "today"}` : "Submitted: any time",
               `Approved: ${approved.length} (${pdfPeso(approved.reduce((sum, p) => sum + (Number(p.amount) || 0), 0))}) · Pending review: ${rows.filter((p) => p.status === "Need Review").length} · Rejected: ${rows.filter((p) => p.status === "Rejected").length}`,
             ],

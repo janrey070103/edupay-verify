@@ -1,6 +1,6 @@
 // Printable exam permit: always the same layout (A5 portrait), so every
 // student's permit looks alike when printed or saved as PDF.
-//   STI West Negros University / EduPay Verify
+//   STI West Negros University / EduPay Verify, STI logo at the top left
 //   EXAMINATION PERMIT - <term>, <semester> <school year>
 //   student name, ID, course & year
 //   QR code (scanned by each proctor)
@@ -10,13 +10,23 @@ const SCHOOL = "STI West Negros University";
 const YEAR = { 1: "1st Year", 2: "2nd Year", 3: "3rd Year", 4: "4th Year" };
 const when = (value) => new Date(value).toLocaleString("en-PH", { timeZone: "Asia/Manila", dateStyle: "medium", timeStyle: "short" });
 
+/** The STI logo's JPEG bytes, or null (the permit still prints without it). */
+const loadLogo = async () => {
+  try {
+    const response = await fetch("/sti-logo.jpg");
+    return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * student: { name, studentId, course, yearLevel, semester, schoolYear }
  * permit: { term (label), qr (PNG data URL), validText, permitId }
  * mode: "print" opens the browser print dialog; "download" saves the PDF.
  */
 export const makePermitPdf = async ({ student, permit, mode = "print" }) => {
-  const { jsPDF } = await import("jspdf");
+  const [{ jsPDF }, logo] = await Promise.all([import("jspdf"), loadLogo()]);
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
   const width = doc.internal.pageSize.getWidth();
   const center = width / 2;
@@ -26,6 +36,14 @@ export const makePermitPdf = async ({ student, permit, mode = "print" }) => {
   doc.setFillColor(0, 61, 165).rect(8, 8, width - 16, 24, "F");
   doc.setTextColor(255).setFont("helvetica", "bold").setFontSize(14).text(SCHOOL, center, 18, { align: "center" });
   doc.setFont("helvetica", "normal").setFontSize(9).text("EduPay Verify · Examination Permit", center, 26, { align: "center" });
+
+  // STI logo (341 x 292 px) at the band's top left, on a white rounded plate.
+  if (logo) {
+    const h = 17, w = (h * 341) / 292;
+    const x = 8 + 3, y = 8 + (24 - h) / 2;
+    doc.setFillColor(255, 255, 255).roundedRect(x - 0.6, y - 0.6, w + 1.2, h + 1.2, 2, 2, "F");
+    doc.addImage(logo, "JPEG", x, y, w, h);
+  }
 
   // Title
   doc.setTextColor(20).setFont("helvetica", "bold").setFontSize(16).text("EXAMINATION PERMIT", center, 44, { align: "center" });

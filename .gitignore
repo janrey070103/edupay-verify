@@ -10,3 +10,9 @@ build
 
 # logs
 npm-debug.log*
+# local PaddleOCR service (installed by server/ocr-service/setup.ps1)
+server/ocr-service/.venv
+server/ocr-service/.python
+server/ocr-service/.uv
+server/ocr-service/.models
+__pycache__

@@ -5,9 +5,10 @@ const teacherLabel = (teacher) => teacher?.name || [teacher?.lastName, teacher?.
 
 /**
  * Searchable teacher picker: type a name, email or ID, then pick from a short
- * scrollable list (keyboard: ↑ ↓ Enter, Esc to close).
+ * scrollable list (keyboard: ↑ ↓ Enter, Esc to close). unavailable(id) gives
+ * the reason a teacher cannot be picked, or "".
  */
-export default function ProctorCombobox({ teachers, value, onChange, disabled = false, id, placeholder = "Search teacher by name, email or ID" }) {
+export default function ProctorCombobox({ teachers, value, onChange, disabled = false, id, placeholder = "Search teacher by name, email or ID", unavailable = () => "" }) {
   const listId = useId();
   const inputId = id || `${listId}-input`;
   const [query, setQuery] = useState("");
@@ -24,6 +25,7 @@ export default function ProctorCombobox({ teachers, value, onChange, disabled = 
   }, [teachers, query]);
 
   const choose = (teacher) => {
+    if (teacher && unavailable(teacher._id)) return;
     onChange(teacher?._id || "");
     setQuery("");
     setOpen(false);
@@ -75,16 +77,20 @@ export default function ProctorCombobox({ teachers, value, onChange, disabled = 
           className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 text-sm shadow-lg">
           {matches.length === 0 ? (
             <li className="px-3 py-2 text-gray-500">No teacher matches “{query}”.</li>
-          ) : matches.map((teacher, index) => (
-            <li key={teacher._id} id={`${listId}-${teacher._id}`} role="option" aria-selected={teacher._id === value}
+          ) : matches.map((teacher, index) => {
+            const reason = unavailable(teacher._id);
+            return (
+            <li key={teacher._id} id={`${listId}-${teacher._id}`} role="option" aria-selected={teacher._id === value} aria-disabled={Boolean(reason)}
               onMouseEnter={() => setActive(index)}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(teacher)}
-              className={`cursor-pointer px-3 py-2 ${index === active ? "bg-blue-50" : ""} ${teacher._id === value ? "font-semibold text-blue-700" : "text-gray-800"}`}>
+              className={`px-3 py-2 ${reason ? "cursor-not-allowed opacity-60" : "cursor-pointer"} ${index === active ? "bg-blue-50" : ""} ${teacher._id === value ? "font-semibold text-blue-700" : "text-gray-800"}`}>
               <span className="block truncate">{teacherLabel(teacher)}</span>
               <span className="block truncate text-xs text-gray-500">{[teacher.studentId, teacher.department, teacher.email].filter(Boolean).join(" · ")}</span>
+              {reason && <span className="block truncate text-xs font-semibold text-red-700">Not available: {reason}</span>}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       <p className="mt-1 text-[11px] text-gray-400">{teachers.length} teacher{teachers.length === 1 ? "" : "s"} · type to filter</p>

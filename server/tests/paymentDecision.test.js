@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { decidePayment } = require("../services/paymentDecision");
 const { amountDue, applyPayment, tuitionFor, openLedger } = require("../services/tuition");
 
-const read = (overrides = {}) => ({ status: "read", confidence: 80, flags: [], detectedChannel: "palawan", paidToSchool: true,
+const read = (overrides = {}) => ({ status: "read", confidence: 80, flags: [], detectedChannel: "palawan", paidToSchool: true, studentId: { status: "matched" },
   receiptDate: "2026-11-14T04:00:00.000Z", name: { status: "matched" }, reference: { status: "matched", value: "ABM-1" },
   paidAmount: 5000, ...overrides });
 const ledger = (overrides = {}) => ({ totalTuition: 20000, paidAmount: 0, remainingBalance: 20000, fullyPaid: false,

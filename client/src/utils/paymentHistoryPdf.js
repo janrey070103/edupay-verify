@@ -2,6 +2,7 @@
 //   school header, student details, account summary (tuition, paid, balance,
 //   cleared terms), totals by status, then every payment with its full details.
 import { pdfDate, pdfPeso } from "./pdfReport.js";
+import { verifiedAt, verifiedBy as decidedBy } from "./paymentVerification.js";
 
 const SCHOOL = "STI West Negros University";
 const YEAR = { 1: "1st Year", 2: "2nd Year", 3: "3rd Year", 4: "4th Year" };
@@ -10,7 +11,7 @@ const MODES = { palawan: "Palawan Express", mlhuillier: "M Lhuillier", online: "
 const termLabel = (value) => TERMS.find(([key]) => key === value)?.[1] || value || "";
 
 const modeText = (payment) => (payment.paymentMethod === "direct" ? "Cash at cashier" : MODES[payment.paymentChannel] || payment.paymentChannel || "—");
-const verifiedBy = (payment) => payment.approvedByName || (payment.status === "Approved" ? "Cashier" : "—");
+const verifiedBy = (payment) => decidedBy(payment) || "—";
 const remarksText = (payment) => [payment.remarks, payment.autoDecision?.decision === "review" ? payment.autoDecision.reasons?.join(" ") : ""]
   .filter(Boolean).join(" ").trim() || "—";
 
@@ -75,7 +76,7 @@ export const downloadPaymentHistoryPdf = async ({ student = {}, ledger, payments
     body: payments.length ? payments.map((p, index) => [
       index + 1, pdfDate(p.createdAt, true), p.paymentDescription || "—", termLabel(p.examCoverage) || (p.paymentType === "Full Tuition" ? "All terms" : "—"),
       modeText(p), p.referenceNumber || p.invoiceNumber || "—", p.amount != null ? pdfPeso(p.amount) : "—", p.status,
-      verifiedBy(p), p.approvedAt ? pdfDate(p.approvedAt, true) : "—", remarksText(p),
+      verifiedBy(p), verifiedAt(p) ? pdfDate(verifiedAt(p), true) : "—", remarksText(p),
     ]) : [[{ content: "No payments match these filters.", colSpan: 11, styles: { halign: "center", textColor: 120 } }]],
     foot: payments.length ? [[{ content: "Total approved", colSpan: 6, styles: { halign: "right" } }, pdfPeso(approvedTotal), { content: "", colSpan: 4 }]] : undefined,
     styles: { font: "helvetica", fontSize: 8, cellPadding: 4, overflow: "linebreak", valign: "middle" },

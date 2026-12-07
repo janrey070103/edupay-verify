@@ -2,7 +2,7 @@ const crypto = require("crypto");
 const mongoose = require("mongoose");
 const { analyzeReceipt } = require("../services/ocr/receiptAnalyzer");
 const { decidePayment } = require("../services/paymentDecision");
-const { amountDue, applyPayment, openLedger } = require("../services/tuition");
+const { amountDue, applyPayment, openLedger, semesterOf, semesterRange, previousSemester } = require("../services/tuition");
 const { currentLedger } = require("../services/ledgerStore");
 const { saveDraft, takeDraft } = require("../services/receiptDrafts");
 const { referenceKey } = require("../services/ocr/receiptParser");
@@ -203,6 +203,7 @@ const createPayment = async (req, res) => {
     // The reference printed on the receipt; a reference already used is rejected.
     const referenceNumber = String(ocr.reference?.value || "").replace(/\s+/g, " ").trim().slice(0, 40);
     const refKey = referenceKey(referenceNumber);
+    const usedOn = (date) => new Date(date).toLocaleDateString("en-PH", { timeZone: "Asia/Manila", month: "short", day: "numeric", year: "numeric" });
     if (refKey.length >= 4) {
       const earlier = await Payment.find({ referenceKey: refKey, status: { $ne: "Rejected" } })
         .select("studentId createdAt status").sort({ createdAt: 1 }).limit(3).lean();
@@ -211,8 +212,8 @@ const createPayment = async (req, res) => {
         const first = earlier[0];
         ocr.flags = [{ code: "duplicate_reference", severity: "warning",
           message: other
-            ? `Reference ${referenceNumber} was already used by another student (${other.studentId}) on ${new Date(other.createdAt).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })}.`
-            : `You already submitted reference ${referenceNumber} on ${new Date(first.createdAt).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })} (${first.status}).` },
+            ? `Reference ${referenceNumber} was already used by another student on ${usedOn(other.createdAt)}.`
+            : `You already submitted reference ${referenceNumber} on ${usedOn(first.createdAt)} (${first.status}).` },
         ...(ocr.flags || []).filter((flag) => flag.code !== "duplicate_reference")];
       }
     }
@@ -250,14 +251,16 @@ const createPayment = async (req, res) => {
         { returnDocument: "after" });
       await Notification.create([
         { studentId: account.studentId, studentName: account.name, recipientRole: "student", title: "Payment Under Review",
-          message: `Your receipt for ${payment.paymentDescription} could not be verified automatically, so the cashier will check it. You will be notified once it is approved or rejected.` },
+          message: `Your receipt for ${payment.paymentDescription} could not be verified automatically, so the cashier will check it. Reason: ${auto.reasons.join(" ")} You will be notified once it is approved or rejected.` },
         { studentId: account.studentId, studentName: account.name, recipientRole: "cashier", title: "Receipt Needs Review",
           link: `/verify-payments?review=${payment._id}`,
           message: `${account.name} (${account.studentId}): ${payment.paymentDescription}. ${auto.reasons.join(" ")}` },
       ]);
       return res.status(201).json(waiting || payment);
     }
-    const remarks = `Rejected automatically: ${auto.reasons.join(" ")} If you believe this is a mistake, upload a clearer photo of the original receipt or contact the cashier.`;
+    // A clearer photo does not help when the reference was already used.
+    const reused = (ocr.flags || []).some((flag) => flag.code === "duplicate_reference");
+    const remarks = `Rejected automatically: ${auto.reasons.join(" ")} If you believe this is a mistake, ${reused ? "" : "upload a clearer photo of the original receipt or "}contact the cashier.`;
     const rejected = await Payment.findOneAndUpdate({ _id: payment._id, status: "Pending" },
       { $set: { status: "Rejected", remarks, rejectionReason: "other",
         autoDecision: { decision: "reject", reasons: auto.reasons, amountDue: due, decidedAt: new Date() } } },
@@ -291,8 +294,11 @@ const reviewPayment = async (req, res) => {
         reviewedBy: cashierName, reviewedAt: new Date() } },
       { returnDocument: "after" });
     if (!rejected) return res.status(409).json({ message: "This receipt was already reviewed. Refresh the list." });
+    // The student sees the cashier's reason and why the receipt needed review.
+    const checked = (rejected.autoDecision?.reasons || []).join(" ");
     await Notification.create({ studentId: rejected.studentId, studentName: rejected.studentName, recipientRole: "student",
-      title: "Payment Rejected", message: `${remarks} Upload a new receipt for ${rejected.paymentDescription || "your payment"}.` });
+      title: "Payment Rejected",
+      message: `${remarks}${checked ? ` Automatic check: ${checked}` : ""} Upload a new receipt for ${rejected.paymentDescription || "your payment"}.` });
     return res.json(rejected);
   }
 
@@ -350,6 +356,34 @@ const scopedPaymentFilter = async (req, res) => {
   return {};
 };
 
+const WAITING = ["Pending", "Need Review"];
+
+/**
+ * ?period=current  - this semester's payments, plus any receipt still waiting
+ *                    for review (it is never archived before a decision);
+ * ?period=archived - a past semester's decided payments (&semester=1st Semester|2025-2026,
+ *                    default: the semester before this one), or every past one (&semester=all).
+ * No period: everything (reports, PDFs, notification links).
+ */
+const archiveFilter = (q) => {
+  if (!["current", "archived"].includes(q.period)) return null;
+  const current = semesterOf(new Date());
+  const { start } = semesterRange(current);
+  if (q.period === "current") {
+    return { semester: current, filter: { $or: [{ createdAt: { $gte: start } }, { status: { $in: WAITING } }] } };
+  }
+  if (q.semester === "all") return { semester: "all", filter: { createdAt: { $lt: start }, status: { $nin: WAITING } } };
+  let wanted = previousSemester(current);
+  if (q.semester) {
+    const [semester, schoolYear] = String(q.semester).split("|");
+    if (!["1st Semester", "2nd Semester"].includes(semester) || !/^\d{4}-\d{4}$/.test(schoolYear || "")) return { error: "Choose a semester." };
+    wanted = { semester, schoolYear };
+  }
+  const range = semesterRange(wanted);
+  if (range.start >= start) return { error: "That semester is not archived yet." };
+  return { semester: wanted, filter: { createdAt: { $gte: range.start, $lt: range.end }, status: { $nin: WAITING } } };
+};
+
 const getPayments = async (req, res) => {
   try {
     const query = await scopedPaymentFilter(req, res);
@@ -363,9 +397,14 @@ const getPayments = async (req, res) => {
     Object.assign(query, channelFilter(req.query.channel));
     const range = readDateRange(req.query);
     if (range) query.createdAt = range;
+    // Cashier: payments are archived automatically when a semester ends.
+    const period = req.user.role !== "student" ? archiveFilter(req.query) : null;
+    if (period?.error) return res.status(400).json({ message: period.error });
+    if (period?.filter) query.$and = [...(query.$and || []), period.filter];
     const paging = readPaging(req.query, { limit: 20 });
     const sort = readSort(req.query, ["createdAt", "amount", "studentName", "status"]);
     const result = await paginate(Payment, query, paging, sort);
+    if (period?.semester) result.semester = period.semester;
     // Cashiers see whether each student is already fully paid.
     if (req.user.role !== "student") result.data = await withAccounts(result.data);
     result.data = await withApprovers(result.data);
@@ -427,4 +466,4 @@ const getPaymentSummary = async (req, res) => {
 // createPayment and services/paymentDecision.js); there is no manual review
 // and no cashier-recorded (direct) payment.
 
-module.exports = { readReceipt, createPayment, getPayments, getPaymentSummary, approveAutomatically, reviewPayment };
+module.exports = { readReceipt, createPayment, getPayments, getPaymentSummary, approveAutomatically, reviewPayment, archiveFilter };

@@ -20,7 +20,7 @@ const setup = (t, { status = "Need Review", usedReference = false, ledger } = {}
     User.findById = saved.user; User.findOne = saved.findUser; ExamPermit.findOneAndUpdate = saved.permit; Notification.create = saved.notify; mongoose.startSession = saved.session; });
 
   const payment = { _id: ID, studentId: "23-1681-428", studentName: "Romualdo Varca Jr.", status, examCoverage: "Final",
-    paymentDescription: "Tuition - Final" };
+    paymentDescription: "Tuition - Final", autoDecision: { decision: "review", reasons: ["No reference or transaction number could be read on the receipt."] } };
   const live = { studentId: payment.studentId, totalTuition: 43584.5, downPayment: 4000, paidAmount: 33688.38, remainingBalance: 9896.12,
     fullyPaid: false, prelim: true, midterm: true, preFinal: true, final: false, semester: "1st Semester", schoolYear: "2026-2027",
     save: async () => {}, ...(ledger || {}) };
@@ -69,6 +69,8 @@ test("the cashier rejects with a reason; the student is told why", async (t) => 
   assert.match(payment.remarks, /Rejected by the cashier: The receipt belongs to another student\./);
   assert.deepEqual(permits, []);
   assert.equal(notices[0].title, "Payment Rejected");
+  assert.match(notices[0].message, /Rejected by the cashier: The receipt belongs to another student./, "the cashier's reason");
+  assert.match(notices[0].message, /Automatic check: No reference or transaction number could be read/, "why it needed review");
 });
 
 test("a receipt can be reviewed only once, with a valid amount and an unused reference", async (t) => {

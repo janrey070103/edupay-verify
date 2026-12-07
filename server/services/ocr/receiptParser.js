@@ -58,7 +58,11 @@ const bestWindow = (haystack, needle) => {
 // ---------- amounts ----------
 
 const FEE_LINE = /\b(fee|charge|service|commission|balance|change|discount|rebate)\b/i;
+const DATE_LINE = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d{1,2}|\b\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\b/i;
 const AMOUNT_TIERS = [
+  // What the payee (STI) receives: on transfers and remittances the "Total"
+  // also holds the sender's fee ("Transfer Amount 9,896.00 + Fee 10.00 = Total 9,906.00").
+  { tier: 0, label: /\b(transfer\s*amount|amount\s*transferred|amount\s*sent|send\s*amount|principal\s*amount)\b/i },
   { tier: 1, label: /\b(total\s*amount\s*paid|amount\s*paid|paid\s*amount|payment\s*amount|total\s*paid)\b/i },
   { tier: 2, label: /\b(grand\s*total|total\s*amount|total)\b/i },
   { tier: 3, label: /\b(amount\s*sent|principal|amount)\b/i },
@@ -100,12 +104,51 @@ const parseAmounts = (text) => {
     const fee = FEE_LINE.test(line);
     const afterLabel = line.slice(line.search(tier.label));
     let values = moneyValues(afterLabel.replace(tier.label, ""));
-    if (!values.length && lines[index + 1] && !AMOUNT_TIERS.some(({ label }) => label.test(lines[index + 1]))) {
-      values = moneyValues(lines[index + 1]);
+    // The value can be on the next line, after a line holding only the
+    // currency (M Lhuillier: "Amount Paid" / ":PHP" / "9,000.00").
+    let next = index + 1;
+    if (!values.length && lines[next] && /^[:\s]*(PHP|P|₱)?[:\s]*$/i.test(lines[next])) next += 1;
+    // Never a fee's or a date's number ("+Fee 10.00", "Nov 17, 2026").
+    if (!values.length && lines[next] && !FEE_LINE.test(lines[next]) && !DATE_LINE.test(lines[next])
+        && !AMOUNT_TIERS.some(({ label }) => label.test(lines[next]))) {
+      values = moneyValues(lines[next]);
     }
     values.forEach((value) => found.push({ value, tier: tier.tier, fee, line }));
   });
   return found;
+};
+
+/** The printed figure that, with the sender's fee, makes up this total; null when there is none. */
+const withoutFee = (text, total, amounts) => {
+  const fees = amounts.filter((item) => item.fee && /\b(fee|charge|commission)\b/i.test(item.line)).map((item) => item.value);
+  const figures = moneyValues(String(text));
+  return fees.map((fee) => Math.round((total - fee) * 100) / 100)
+    .find((net) => net > total / 2 && figures.includes(net)) ?? null;
+};
+
+/**
+ * PaddleOCR lines as text in which an amount or fee label is followed by the
+ * figure printed beside it. Line order alone is not enough: on a slightly
+ * tilted or resized picture "9,896.00" can come before "Transfer Amount", and
+ * the label would then take the fee or the total below it.
+ * lines: [{ text, box: [x0, y0, x1, y1] }]
+ */
+const amountRows = (lines) => {
+  const sorted = [...lines].sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]);
+  const middle = ({ box }) => (box[1] + box[3]) / 2;
+  const isLabel = ({ text }) => (FEE_LINE.test(text) || AMOUNT_TIERS.some(({ label }) => label.test(text))) && !moneyValues(text).length;
+  const isFigure = ({ text }) => /^[^A-Za-z]*(PHP|P)?[^A-Za-z]*$/i.test(text) && moneyValues(text).length === 1;
+  const beside = new Map();
+  const used = new Set();
+  for (const label of sorted.filter(isLabel)) {
+    const off = (line) => Math.abs(middle(line) - middle(label));
+    const reach = (line) => 0.6 * Math.max(label.box[3] - label.box[1], line.box[3] - line.box[1]);
+    const [figure] = sorted.filter((line) => isFigure(line) && !used.has(line) && line.box[0] >= label.box[2] - 5 && off(line) <= reach(line))
+      .sort((a, b) => off(a) - off(b));
+    if (figure) { beside.set(label, figure); used.add(figure); }
+  }
+  return sorted.filter((line) => !used.has(line))
+    .map((line) => (beside.has(line) ? `${line.text} ${beside.get(line).text}` : line.text)).join("\n");
 };
 
 /**
@@ -114,10 +157,16 @@ const parseAmounts = (text) => {
  * values ("AMOUNT PAID 2,500 / TOTAL PAID 3,000") are never guessed.
  */
 const extractAmountDetails = (text) => {
-  const amounts = parseAmounts(text).filter((item) => !item.fee);
+  const all = parseAmounts(text);
+  const amounts = all.filter((item) => !item.fee);
   for (const { tier } of AMOUNT_TIERS) {
     const distinct = [...new Set(amounts.filter((item) => item.tier === tier).map((item) => item.value))];
-    if (distinct.length === 1) return { amount: distinct[0], status: "Detected" };
+    if (distinct.length === 1) {
+      // A total that is another printed figure plus the fee: the school
+      // receives that figure ("Amount 9,896.00 / Fee 10.00 / Total 9,906.00").
+      const net = tier === 2 ? withoutFee(text, distinct[0], all) : null;
+      return { amount: net ?? distinct[0], status: "Detected" };
+    }
     if (distinct.length > 1) return { amount: null, status: "Needs Review" };
   }
   return { amount: null, status: "Needs Review" };
@@ -261,8 +310,20 @@ const parseReferences = (text) => {
   // "in129479" (also read as "n129479"), the same number as "INVOICE No 129479".
   const invoice = /(?:^|[^A-Z0-9])i?n\s?(\d{6,7})(?!\d)/gi;
   while ((match = invoice.exec(String(text || "")))) refs.push({ label: "Invoice No.", value: match[1] });
-  // References with digits first (they are the most common and least ambiguous).
-  return refs.sort((a, b) => Number(/\d/.test(b.value)) - Number(/\d/.test(a.value)));
+  // Palawan Express transaction codes ("CSF-12-25105-VPN", "ABM-20-11111-VPN"),
+  // read even when the "Transaction Code:" label sits on another line.
+  const palawan = /\b([A-Z]{2,4}-\d{2}-\d{4,6}-[A-Z]{2,4})\b/g;
+  const seen = new Set(refs.map((ref) => ref.value));
+  while ((match = palawan.exec(String(text || "")))) {
+    if (!seen.has(match[1])) { refs.push({ label: "Transaction Code", value: match[1] }); seen.add(match[1]); }
+  }
+  // References with digits first (they are the most common and least ambiguous),
+  // then by label: a transaction reference ("Ref No.") before an invoice /
+  // receipt number (an InstaPay screenshot shows both).
+  const rank = (label) => (/ref|transaction|trace|kptn/i.test(label) ? 0 : /control/i.test(label) ? 1 : 2);
+  return refs.map((ref, index) => ({ ref, index }))
+    .sort((a, b) => Number(/\d/.test(b.ref.value)) - Number(/\d/.test(a.ref.value)) || rank(a.ref.label) - rank(b.ref.label) || a.index - b.index)
+    .map(({ ref }) => ref);
 };
 
 // ---------- dates ----------
@@ -292,7 +353,8 @@ const parseDates = (text) => {
   const us = /\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b/g;
   while ((m = us.exec(source))) push(manilaDate(Number(m[3]), Number(m[1]) - 1, Number(m[2])));
   // "NOV 17, 2026", "NOV 17 2026" and "NOV 172026" (the space lost when read).
-  const named = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|0CT|NOV|NOY|DEC)[A-Z]*\.?\s+(\d{1,2}),?\s*(20\d{2})\b/gi;
+  // Also "NOV172026" (all spaces lost on a small photo).
+  const named = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|0CT|NOV|NOY|DEC)(?:[A-Z]*\.?\s+|\.?)(\d{1,2}),?\s*(20\d{2})\b/gi;
   while ((m = named.exec(source))) push(manilaDate(Number(m[3]), MONTHS[m[1].toUpperCase()], Number(m[2])));
   const dayFirst = /\b(\d{1,2})\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\.?,?\s+(20\d{2})\b/gi;
   while ((m = dayFirst.exec(source))) push(manilaDate(Number(m[3]), MONTHS[m[2].toUpperCase()], Number(m[1])));
@@ -304,7 +366,8 @@ const parseDates = (text) => {
  * -> { semester: "1st Semester", schoolYear: "2026-2027" }, or null.
  */
 const parseSchoolTerm = (text) => {
-  const m = String(text || "").match(/\b(1st|2nd|first|second)[\s,.]+(20\d{2})\s*[-–]\s*(\d{2,4})\b/i);
+  // The dash between the years is often misread on dot-matrix print ("2026*27", "2026~27").
+  const m = String(text || "").match(/\b(1st|2nd|first|second)[\s,.]*(20\d{2})\s*[-–*~"'.]\s*(\d{2,4})\b/i);
   if (!m) return null;
   const first = Number(m[2]);
   const second = Number(m[3].length === 2 ? `${String(first).slice(0, 2)}${m[3]}` : m[3]);
@@ -335,6 +398,14 @@ const FAKE_SIGNS = [
 const fakeSigns = (text) => FAKE_SIGNS.filter(([pattern]) => pattern.test(String(text || ""))).map(([, reason]) => reason);
 
 /** Is the payment made out to the school (STI West Negros University)? */
+/** Does the receipt have a field for who paid ("Sender", "Received From", "Depositor", ...)? */
+const hasPayerField = (text) => {
+  const source = String(text || "").replace(/\breceipt\s*sent\s*to\b|\bsent\s*via\b/gi, "");
+  return /\b(sender|sent\s*by|from|paid\s*by|payor|payer|remitter|depositor|customer(\s*name)?|account\s*holder|student\s*name|name\s*of\s*(student|payor|payer))\b/i.test(source)
+    // A line labelled just "Name" (M Lhuillier bills pay: "Name : ELIZALDE, JAIROS F").
+    || /(^|\n)\s*name\s*(:|\n|$)/i.test(source);
+};
+
 const paidToSchool = (text) => /\bsti\b|west\s*negros|wnu\b|sti\s*college|s\.?t\.?i\.?\s*(education|wnu)/i.test(String(text || ""));
 
 /**
@@ -354,8 +425,8 @@ const channelHints = (text) => CHANNEL_HINTS.filter(({ pattern }) => pattern.tes
 
 module.exports = {
   similarity, canonical, referenceKey,
-  moneyValues, parseAmounts, extractAmountDetails,
+  moneyValues, parseAmounts, extractAmountDetails, amountRows,
   amountToWords, wordsMatchRatio,
   confirmAmount, confirmReference, confirmStudentId, confirmName,
-  parseReferences, parseDates, parseSchoolTerm, channelHints, detectChannel, fakeSigns, paidToSchool,
+  parseReferences, parseDates, parseSchoolTerm, channelHints, detectChannel, fakeSigns, paidToSchool, hasPayerField,
 };

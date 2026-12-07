@@ -6,6 +6,7 @@ import DataTable from "../components/ui/DataTable";
 import PdfButton from "../components/ui/PdfButton";
 import { downloadReportPdf } from "../utils/pdfReport";
 import { IconLoader } from "../components/icons/Icons";
+import { examTimeText } from "../utils/examTime";
 
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -58,7 +59,7 @@ const COLUMNS = [
     cellClass: CELL,
     render: (exam) => (
       <span className="whitespace-nowrap rounded-md bg-blue-50 px-2 py-1 text-xs font-bold text-sti-blue md:bg-transparent md:p-0 md:text-sm md:font-normal md:text-gray-600 print:bg-transparent print:p-0">
-        {exam.startTime && exam.endTime ? `${exam.startTime} - ${exam.endTime}` : exam.schedule || "—"}
+        {examTimeText(exam)}
       </span>
     ),
   },
@@ -238,7 +239,7 @@ const ExamScheduleReport = () => {
                     { header: "Course Year & Section", value: courseLabel },
                     { header: "Subject Code", value: (exam) => exam.subjectCode },
                     { header: "Subject", value: (exam) => exam.subject },
-                    { header: "Schedule", value: (exam) => (exam.startTime && exam.endTime ? `${exam.startTime} - ${exam.endTime}` : exam.schedule) },
+                    { header: "Schedule", value: (exam) => examTimeText(exam) },
                     { header: "Room", value: (exam) => exam.room },
                     { header: "Proctor", value: (exam) => exam.proctorName || "Pending Assignment" },
                   ],

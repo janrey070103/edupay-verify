@@ -1,12 +1,15 @@
+const mongoose = require("mongoose");
 const Exam = require("../Models/Exam");
 const User = require("../Models/User");
 const Notification = require("../Models/Notification");
 const { courseScope, inScope, ownsCourse } = require("../utils/adminScope");
-const { examScheduleProblem, examPeriodProblem, manilaMonthRange } = require("../config/examWindows");
-const { proctorLoadProblem, sectionName, readSections, resolveSectionProctors, examProctorIds, notifySectionChanges, notifyTeacher,
+const { examScheduleProblem, examPeriodProblem, manilaMonthRange, skipSunday } = require("../config/examWindows");
+const { MAX_SUBJECTS_PER_TERM, sectionName, readSections, resolveSectionProctors, examProctorIds, notifySectionChanges, notifyTeacher,
   forTeacher, proctoredBy, notifyStudentsOfExam } = require("../services/examSections");
 
 const { findSubject } = require("../config/subjects");
+const { isSlotStart } = require("../config/timeSlots");
+const { slotProblem, duplicateProblem } = require("../services/examSlots");
 const { rosterForExam } = require("../services/examRoster");
 const manilaDayKey = (value) => new Date(value).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
 
@@ -35,14 +38,14 @@ const EXAM_MINUTES = 90;
 const hm = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const to12h = (value) => { const [h, m] = value.split(":").map(Number); return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
 const readTimes = (startTime) => {
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(startTime || ""))) return { ok: false };
+  // One of the time slots, 7:00 AM to 7:00 PM every 30 minutes.
+  if (!isSlotStart(startTime)) return { ok: false };
   const [h, m] = startTime.split(":").map(Number);
   const end = h * 60 + m + EXAM_MINUTES;
-  if (end >= 24 * 60) return { ok: false };
   const endTime = hm(end);
   return { ok: true, startTime, endTime, schedule: `${to12h(startTime)} – ${to12h(endTime)}` };
 };
-const TIME_ERROR = "Pick the exam's start time (the exam lasts 1 hour 30 minutes and must end the same day).";
+const TIME_ERROR = "Choose a time slot, from 7:00 AM – 8:30 AM to 7:00 PM – 8:30 PM.";
 
 const OUT_OF_SCOPE = "This exam belongs to another department.";
 // Every exam names its year level (1-4).
@@ -55,7 +58,9 @@ const COURSE_REQUIRED = "Choose a course from your department.";
 // Create exam
 const createExam = async (req, res) => {
   try {
-    const { examDate, examType, subjectCode, courseYear, course } = req.body;
+    const { examType, subjectCode, courseYear, course } = req.body;
+    // No exams on Sunday: a Sunday date moves to the Monday after.
+    const examDate = req.body.examDate ? skipSunday(req.body.examDate).date.toISOString() : req.body.examDate;
     // Every exam is a regular exam (no special / make-up exams).
     const examKind = "Regular";
     const times = readTimes(req.body.startTime);
@@ -80,23 +85,16 @@ const createExam = async (req, res) => {
     const periodProblem = examPeriodProblem({ examDate, examType, examKind }, await regularExamDays(req, { examDate, examType }));
     if (periodProblem) return res.status(400).json({ message: periodProblem });
 
-    // Check if exam already exists for this date and subject code
-    const existing = await Exam.findOne({
-      examDate: new Date(examDate),
-      subjectCode,
-      course,
-    });
-
-    if (existing) {
-      return res.status(400).json({
-        message: "Exam already exists for this date and subject code.",
-      });
-    }
-
     if (!validYear(courseYear)) return res.status(400).json({ message: YEAR_REQUIRED });
+    // The same exam (subject, course, year, term) is scheduled only once.
+    const duplicate = await duplicateProblem({ examDate, examType, subjectCode, course, courseYear });
+    if (duplicate) return res.status(409).json({ message: duplicate });
     // Every exam has its sections, each with its own room and proctor (e.g. BSIT-1A).
     const sectionInput = readSections(req.body.sections ?? [], { course, courseYear });
     if (sectionInput.error) return res.status(400).json({ message: sectionInput.error });
+    // The slot must be free that day for these sections and rooms.
+    const taken = await slotProblem({ examDate, startTime: times.startTime, endTime: times.endTime, course, courseYear, sections: sectionInput.sections });
+    if (taken) return res.status(409).json({ message: taken });
     const resolved = await resolveSectionProctors(sectionInput.sections,
       { examDate: new Date(examDate), examType, startTime: times.startTime, endTime: times.endTime });
     if (resolved.error) return res.status(409).json({ message: resolved.error });
@@ -188,7 +186,9 @@ const getExamsForTeacher = async (req, res) => {
 const updateExam = async (req, res) => {
   try {
     const { id } = req.params;
-    const { examDate, examType, subjectCode, room, status, courseYear, courseSection, course } = req.body;
+    const { examType, subjectCode, room, status, courseYear, courseSection, course } = req.body;
+    // No exams on Sunday: a Sunday date moves to the Monday after.
+    const examDate = req.body.examDate ? skipSunday(req.body.examDate).date.toISOString() : req.body.examDate;
     const timesGiven = req.body.startTime !== undefined;
     const times = timesGiven ? readTimes(req.body.startTime) : { ok: true };
     if (!times.ok) return res.status(400).json({ message: TIME_ERROR });
@@ -231,30 +231,31 @@ const updateExam = async (req, res) => {
       if (periodProblem) return res.status(400).json({ message: periodProblem });
     }
 
-    // Check if updating subject code and date creates duplicate
-    if (
-      (subjectCode && subjectCode !== exam.subjectCode) ||
-      (examDate && examDate !== exam.examDate.toISOString())
-    ) {
-      const existing = await Exam.findOne({
-        _id: { $ne: id },
-        examDate: examDate ? new Date(examDate) : exam.examDate,
-        subjectCode: subjectCode || exam.subjectCode,
-      });
-
-      if (existing) {
-        return res.status(400).json({
-          message: "Exam already exists for this date and subject code.",
-        });
-      }
-    }
-
     const nextCourse = course !== undefined ? course : exam.course;
     const nextYear = courseYear !== undefined ? courseYear : exam.courseYear;
+    // The same exam (subject, course, year, term) is scheduled only once.
+    if ((status || exam.status) !== "Cancelled") {
+      const duplicate = await duplicateProblem({ _id: exam._id, examDate: nextDate, examType: examType || exam.examType,
+        subjectCode: subjectCode || exam.subjectCode, course: nextCourse, courseYear: nextYear });
+      if (duplicate) return res.status(409).json({ message: duplicate });
+    }
     if (courseYear !== undefined && !validYear(courseYear)) return res.status(400).json({ message: YEAR_REQUIRED });
     // Sections: validated against the exam's final course, year, date and time.
     const sectionInput = readSections(req.body.sections, { course: nextCourse, courseYear: nextYear });
     if (sectionInput.error) return res.status(400).json({ message: sectionInput.error });
+    // The slot must be free that day for the exam's sections and rooms; checked
+    // when anything about them changes, or when a cancelled exam is restored.
+    const nextStatus = status || exam.status;
+    const placeChanged = dateChanged || timeChanged || sectionInput.sections !== undefined || nextCourse !== exam.course
+      || Number(nextYear) !== Number(exam.courseYear) || (exam.status === "Cancelled" && nextStatus !== "Cancelled");
+    if (placeChanged && nextStatus !== "Cancelled") {
+      const taken = await slotProblem({ _id: exam._id, examDate: nextDate, course: nextCourse, courseYear: nextYear,
+        startTime: timesGiven ? times.startTime : exam.startTime, endTime: timesGiven ? times.endTime : exam.endTime,
+        sections: sectionInput.sections ?? (exam.sections || []).map((section) => ({
+          name: sectionName(nextCourse, nextYear, String(section.name).slice(-1)), room: section.room })),
+        room: exam.room });
+      if (taken) return res.status(409).json({ message: taken });
+    }
     let nextSections;
     if (sectionInput.sections !== undefined) {
       const resolved = await resolveSectionProctors(sectionInput.sections, { _id: exam._id,
@@ -344,8 +345,9 @@ const assignProctor = async (req, res) => {
     if (!teacher || teacher.role !== "teacher") {
       return res.status(404).json({ message: "Teacher not found." });
     }
-    const loadError = await proctorLoadProblem([String(teacher._id)], new Map([[String(teacher._id), teacher]]), exam);
-    if (loadError) return res.status(409).json({ message: loadError });
+    // Free at that time, and under the exam-week maximum.
+    const resolved = await resolveSectionProctors([{ proctorId: String(teacher._id) }], exam);
+    if (resolved.error) return res.status(409).json({ message: resolved.error });
 
     exam.proctorId = proctorId;
     exam.proctorName = teacher.name;
@@ -562,7 +564,34 @@ const getExamScheduleReport = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/exams/bookings?date&examType&excludeId: what is taken on a day, in
+ * every department (rooms and teachers are shared), for the exam form:
+ * { exams: that day's exams, proctorCounts: { teacherId: exams this exam week }, proctorLimit }.
+ */
+const getExamBookings = async (req, res) => {
+  try {
+    const date = new Date(req.query.date);
+    if (Number.isNaN(date.getTime())) return res.status(400).json({ message: "A date is required." });
+    const start = new Date(`${manilaDayKey(date)}T00:00:00+08:00`);
+    const exclude = mongoose.isValidObjectId(req.query.excludeId) ? { _id: { $ne: req.query.excludeId } } : {};
+    const month = manilaMonthRange(date);
+    const [exams, week] = await Promise.all([
+      Exam.find({ ...exclude, status: { $ne: "Cancelled" }, examDate: { $gte: start, $lt: new Date(start.getTime() + 24 * 60 * 60 * 1000) } })
+        .select("subjectCode schedule startTime endTime course courseYear room proctorId sections").sort({ startTime: 1 }).lean(),
+      Exam.find({ ...exclude, status: { $ne: "Cancelled" }, examType: String(req.query.examType || ""), examDate: { $gte: month.start, $lt: month.end } })
+        .select("proctorId sections").lean(),
+    ]);
+    const proctorCounts = {};
+    week.forEach((exam) => examProctorIds(exam).forEach((id) => { proctorCounts[id] = (proctorCounts[id] || 0) + 1; }));
+    return res.json({ exams, proctorCounts, proctorLimit: MAX_SUBJECTS_PER_TERM });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
 module.exports = {
+  getExamBookings,
   createExam,
   getAllExams,
   getExamsByDate,

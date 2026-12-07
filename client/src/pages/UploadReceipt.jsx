@@ -78,10 +78,11 @@ export default function UploadReceipt() {
   if (submitted) {
     const outcome = submitted.status === "Approved" ? { tone: "green", title: "Payment approved",
       text: submitted.autoDecision?.reasons?.[0] || "Your receipt was checked and approved automatically." }
+      // The reasons are listed in the Receipt check below.
       : submitted.status === "Rejected" ? { tone: "red", title: "Receipt rejected",
-        text: submitted.remarks || "The receipt does not match this payment." }
+        text: "The receipt does not match this payment; see why in the Receipt check below. Upload a clearer photo of the original receipt, or contact the cashier if you believe this is a mistake." }
       : submitted.status === "Need Review" ? { tone: "amber", title: "Pending cashier review",
-        text: `Your receipt could not be verified automatically, so the cashier will check it. You will be notified once it is approved or rejected. ${submitted.autoDecision?.reasons?.length ? `Why: ${submitted.autoDecision.reasons.join(" ")}` : ""}` }
+        text: "Your receipt could not be verified automatically, so the cashier will check it (see why below). You will be notified once it is approved or rejected." }
       : { tone: "amber", title: "Receipt received", text: "Your receipt is being checked." };
     const tones = { green: "border-green-200 text-green-800", red: "border-red-200 text-red-700", amber: "border-amber-200 text-amber-800" };
     return <section className={`w-full rounded-xl border bg-white p-5 shadow-sm ${tones[outcome.tone].split(" ")[0]}`} aria-live="polite">
@@ -95,7 +96,7 @@ export default function UploadReceipt() {
       <div className="flex justify-between gap-4"><dt>Reference no.</dt><dd className="text-right font-semibold">{submitted.referenceNumber || "—"}</dd></div>
       <div className="flex justify-between gap-4"><dt>Status</dt><dd className="font-semibold">{submitted.status === "Need Review" ? "Pending cashier review" : submitted.status}</dd></div>
     </dl>
-    <ReceiptCheckSummary ocr={submitted.ocr} />
+    <ReceiptCheckSummary ocr={submitted.ocr} decision={submitted.autoDecision} status={submitted.status} />
     <Link to="/history" className="mt-6 inline-flex min-h-11 items-center rounded-lg bg-sti-blue px-5 font-bold text-white">View payment history</Link>
   </section>;
   }
@@ -205,7 +206,17 @@ export default function UploadReceipt() {
             <IconEye className="h-5 w-5" />
           </button>
         </div>
-        <p className="mt-1 text-xs text-gray-500">JPG, PNG, or PDF; maximum 10 MB. It is read as soon as you choose it.</p></div>
+        <p className="mt-1 text-xs text-gray-500">JPG, PNG, or PDF; maximum 10 MB. It is read as soon as you choose it.</p>
+        {/* Photo quality decides how accurately the receipt is read (small or blurry photos lose digits). */}
+        <div className="mt-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2.5 text-xs text-sti-blue" role="note">
+          <p className="font-bold">For an accurate reading, upload a clear, high-quality photo of the whole receipt:</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-gray-700">
+            <li>Take it straight on, in good light, with the receipt filling the photo.</li>
+            <li>Make sure every value is sharp and readable: Student ID, name, amount, reference number and date.</li>
+            <li>Send the original photo or screenshot (not a cropped, zoomed-out or blurry copy) and keep it unedited.</li>
+          </ul>
+          <p className="mt-1 text-gray-600">Unclear photos cannot be checked automatically and wait for the cashier's review.</p>
+        </div></div>
 
       {/* Filled in automatically from the receipt. */}
       {(readingBusy || reading) && (

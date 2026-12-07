@@ -5,6 +5,7 @@ const Exam = require("../Models/Exam");
 const User = require("../Models/User");
 const Notification = require("../Models/Notification");
 const { manilaMonthRange } = require("../config/examWindows");
+const { roomsFor, listedRoom } = require("../config/rooms");
 
 const MAX_SECTIONS = 30;
 // A teacher proctors at most this many subjects (exams) in one exam term.
@@ -39,8 +40,13 @@ const readSections = (input, { course, courseYear } = {}) => {
     const name = sectionName(course, Number(courseYear), letter);
     if (seen.has(letter)) return { error: `Section ${name} is listed twice.` };
     seen.add(letter);
-    const room = clean(raw?.room, 40);
+    let room = clean(raw?.room, 40);
     if (!room) return { error: `Enter the room for section ${name}.` };
+    // IT/CS exams use the listed classrooms only (B101 ... B308).
+    if (roomsFor(course)) {
+      room = listedRoom(course, room);
+      if (!room) return { error: `Choose a room from the list for section ${name} (${roomsFor(course).join(", ")}).` };
+    }
     const proctorId = raw?.proctorId ? String(raw.proctorId) : null;
     if (!proctorId) return { error: `Choose the proctor for section ${name}.` };
     sections.push({ ...(raw?._id ? { _id: raw._id } : {}), name, room, proctorId });
@@ -95,7 +101,7 @@ const resolveSectionProctors = async (sections, exam) => {
 };
 
 /**
- * A teacher may proctor at most MAX_SUBJECTS_PER_TERM subjects in one exam term
+ * A teacher may proctor at most MAX_SUBJECTS_PER_TERM exams in one exam week
  * (the term's exam month). Each exam counts once (whole exam or one section);
  * cancelled exams and the exam being edited do not count.
  */
@@ -111,7 +117,7 @@ const proctorLoadProblem = async (ids, byId, exam) => {
     const count = exams.filter((other) => String(other.proctorId) === id
       || (other.sections || []).some((section) => String(section.proctorId) === id)).length;
     if (count >= MAX_SUBJECTS_PER_TERM) {
-      return `${byId.get(id)?.name || "This teacher"} already proctors ${MAX_SUBJECTS_PER_TERM} subjects this ${exam.examType} term (the limit). Choose another teacher.`;
+      return `${byId.get(id)?.name || "This teacher"} already proctors ${MAX_SUBJECTS_PER_TERM} exams this ${exam.examType} exam week (the maximum). Choose another teacher.`;
     }
   }
   return "";

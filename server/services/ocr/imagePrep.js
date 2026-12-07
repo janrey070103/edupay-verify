@@ -72,15 +72,22 @@ const inkIsolatedImage = async (buffer) => {
 const colourInkImage = async (buffer) => {
   const { data, info } = await sharp(buffer).rotate().resize({ width: 2400 }).removeAlpha()
     .raw().toBuffer({ resolveWithObject: true });
-  const blueGap = []; const redGap = [];
-  for (let i = 0; i < data.length; i += 3 * 97) { blueGap.push(data[i + 2] - data[i + 1]); redGap.push(data[i] - data[i + 1]); }
-  blueGap.sort((a, b) => a - b); redGap.sort((a, b) => a - b);
-  const paperBlue = blueGap[blueGap.length >> 1]; const paperRed = redGap[redGap.length >> 1];
+  const blueGap = []; const redGap = []; const light = [];
+  for (let i = 0; i < data.length; i += 3 * 97) {
+    blueGap.push(data[i + 2] - data[i + 1]); redGap.push(data[i] - data[i + 1]); light.push((data[i] + data[i + 1] + data[i + 2]) / 3);
+  }
+  const median = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+  const paperBlue = median(blueGap); const paperRed = median(redGap); const paperLight = median(light);
   const mask = Buffer.alloc(info.width * info.height);
   for (let i = 0, p = 0; i < data.length; i += 3, p += 1) {
     const r = data[i]; const g = data[i + 1]; const b = data[i + 2];
-    const colour = (b - g - paperBlue) + 0.5 * (r - g - paperRed);
-    mask[p] = colour > 18 && (r + g + b) / 3 < 205 ? 0 : 255;
+    const bluer = b - g - paperBlue; const redder = r - g - paperRed;
+    // Purple: darker than the paper and bluer than it (even when faded, as in
+    // cool light). Red: far redder than the paper. Black labels are neither.
+    const purple = bluer > 6 && redder > -12 && (r + g + b) / 3 < paperLight - 35;
+    const red = redder > 45 && bluer < 10;
+    const strong = bluer + 0.5 * redder > 18 && (r + g + b) / 3 < 205;
+    mask[p] = purple || red || strong ? 0 : 255;
   }
   return sharp(mask, { raw: { width: info.width, height: info.height, channels: 1 } })
     .blur(1.2).threshold(200).withMetadata({ density: 300 }).png().toBuffer();

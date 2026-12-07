@@ -201,6 +201,17 @@ const manilaMonthRange = (value) => {
   return { start, end };
 };
 
+/**
+ * There are no exams on Sunday: an exam date on a Sunday (Philippine time)
+ * moves to the Monday after. Returns { date, moved }.
+ */
+const skipSunday = (value) => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return { date, moved: false };
+  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Manila", weekday: "short" }).format(date);
+  return weekday === "Sun" ? { date: new Date(date.getTime() + 24 * 60 * 60 * 1000), moved: true } : { date, moved: false };
+};
+
 module.exports = { TERM_MONTHS, termWindow, windowState, windowProblem, describeWindow,
   examPeriodForDate, examScheduleProblem, termDateProblem,
-  PERIOD_DAYS, examPeriodWindow, examPeriodProblem, manilaMonthRange };
+  PERIOD_DAYS, examPeriodWindow, examPeriodProblem, manilaMonthRange, skipSunday };

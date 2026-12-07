@@ -68,6 +68,9 @@ const startServer = async () => {
       console.log(`Server running on port ${port}`);
     });
 
+    // Local PaddleOCR service for STI invoices (server/ocr-service), when installed.
+    if (require("./services/ocr/paddleClient").start()) console.log("Starting PaddleOCR service...");
+
     // Hourly reminders (exam not cleared, unassigned proctors, waiting students)
     // and daily clean-up of read notifications older than ~6 months.
     startReminderJobs();

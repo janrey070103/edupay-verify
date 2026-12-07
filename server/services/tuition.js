@@ -32,6 +32,26 @@ const semesterOf = (date = new Date()) => {
 };
 
 /**
+ * Start and end (exclusive) of a semester, Philippine time:
+ * 1st Semester June 1 - January 1, 2nd Semester January 1 - June 1.
+ */
+const semesterRange = ({ semester, schoolYear }) => {
+  const first = Number(String(schoolYear).slice(0, 4));
+  if (!first) return null;
+  return semester === "2nd Semester"
+    ? { start: new Date(`${first + 1}-01-01T00:00:00+08:00`), end: new Date(`${first + 1}-06-01T00:00:00+08:00`) }
+    : { start: new Date(`${first}-06-01T00:00:00+08:00`), end: new Date(`${first + 1}-01-01T00:00:00+08:00`) };
+};
+
+/** The semester before this one ({ semester, schoolYear }). */
+const previousSemester = ({ semester, schoolYear }) => {
+  const first = Number(String(schoolYear).slice(0, 4));
+  return semester === "2nd Semester"
+    ? { semester: "1st Semester", schoolYear }
+    : { semester: "2nd Semester", schoolYear: `${first - 1}-${first}` };
+};
+
+/**
  * A new ledger for a student and semester: the down payment already paid, all
  * terms open. oldAccounts is what the last semester left: a balance still owed
  * (positive) is added, an overpayment (negative) is deducted, as on the
@@ -91,4 +111,4 @@ const applyPayment = (ledger, amount, coverage) => {
   return TERMS.filter((term) => ledger[FIELD[term]] && !before.has(term));
 };
 
-module.exports = { TERMS, FIELD, DEFAULT_TUITION, DEFAULT_DOWN_PAYMENT, tuitionFor, openLedger, semesterOf, termTarget, amountDue, applyPayment, round2 };
+module.exports = { TERMS, FIELD, DEFAULT_TUITION, DEFAULT_DOWN_PAYMENT, tuitionFor, openLedger, semesterOf, semesterRange, previousSemester, termTarget, amountDue, applyPayment, round2 };

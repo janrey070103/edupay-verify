@@ -35,6 +35,29 @@ const recognize = (image, psm = "3") => {
   return job;
 };
 
+/**
+ * OCR with positions: { text, confidence, lines: [{ text, confidence, x0, y0,
+ * x1, y1, words: [{ text, x0, y0, x1, y1 }] }] } in pixels of `image`.
+ * Used where the place of a value on the receipt tells what it is.
+ */
+const recognizeLayout = (image, psm = "11") => {
+  const job = queue.then(async () => {
+    const worker = await getWorker();
+    await worker.setParameters({ tessedit_pageseg_mode: psm, user_defined_dpi: "300" });
+    const { data } = await worker.recognize(image, {}, { text: true, blocks: true });
+    const lines = [];
+    for (const block of data.blocks || []) for (const para of block.paragraphs || []) for (const line of para.lines || []) {
+      const text = String(line.text || "").trim();
+      if (!text) continue;
+      lines.push({ text, confidence: Math.round(line.confidence || 0), ...line.bbox,
+        words: (line.words || []).map((word) => ({ text: word.text, ...word.bbox })) });
+    }
+    return { text: data.text || "", confidence: Math.round(data.confidence || 0), lines };
+  });
+  queue = job.catch(() => {});
+  return job;
+};
+
 /** Stop the worker (tests / shutdown). */
 const shutdown = async () => {
   if (!workerPromise) return;
@@ -43,4 +66,4 @@ const shutdown = async () => {
   if (worker) await worker.terminate();
 };
 
-module.exports = { recognize, shutdown };
+module.exports = { recognize, recognizeLayout, shutdown };

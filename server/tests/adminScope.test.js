@@ -36,7 +36,7 @@ const withCatalog = async (run) => {
 
 const ictAdmin = { id: "admin-ict", role: "admin", department: "ICT" };
 // Exams now always have a year, a capacity and at least one section with a proctor.
-const SECTION_FIELDS = { courseYear: 1, startTime: "09:00", sections: [{ letter: "A", room: "Room 201", proctorId: "64b0000000000000000000c1" }] };
+const SECTION_FIELDS = { courseYear: 1, startTime: "09:00", sections: [{ letter: "A", room: "B201", proctorId: "64b0000000000000000000c1" }] };
 User.find = () => ({ select: () => ({ lean: async () => [{ _id: "64b0000000000000000000c1", name: "Teacher One", email: "t1@x" }] }) });
 const realUserFindById = User.findById;
 User.findById = (id) => (id === "64b0000000000000000000c1" ? { select: () => ({ lean: async () => null }) } : realUserFindById.call(User, id));

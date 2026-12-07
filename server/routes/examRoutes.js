@@ -3,6 +3,7 @@ const protect = require("../middleware/protect");
 const adminOnly = require("../middleware/allowRoles")("admin");
 const teacherOnly = require("../middleware/teacherOnly");
 const {
+  getExamBookings,
   createExam,
   getAllExams,
   getExamsByDate,
@@ -27,6 +28,8 @@ router.get("/", protect, adminOnly, getAllExams);
 router.get("/report/schedule", protect, adminOnly, getExamScheduleReport);
 router.get("/:id/roster", protect, adminOnly, getExamRoster);
 router.get("/:id/attendance", protect, adminOnly, getExamAttendance);
+// What is already taken on a day: time slots, rooms and proctors.
+router.get("/bookings", protect, adminOnly, getExamBookings);
 router.get("/month", protect, adminOnly, getExamsForMonth);
 router.get("/date", protect, adminOnly, getExamsByDate);
 router.put("/:id", protect, adminOnly, updateExam);

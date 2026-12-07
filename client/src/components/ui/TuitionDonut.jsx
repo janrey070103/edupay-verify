@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 
 // Validated pair (dataviz validator, white surface): CVD ΔE 11.6 deutan,
 // normal-vision ΔE 33, both >= 3:1 contrast. Identity never rests on colour
 // alone: every slice is also named and valued in the legend and the table.
-const LEDGER_COLORS = { paid: "#16a34a", unpaid: "#b42318" };
+const LEDGER_COLORS = { paid: "#16a34a", unpaid: "#b42318", pendingTint: "#f6d5d1" };
 
 const peso = (value) => new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(Number(value) || 0);
 const SIZE = 120;
@@ -13,16 +13,18 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 const GAP = 2; // px of surface between slices
 
 /**
- * Donut of paid vs not-paid tuition. Slices: paid (green), not yet paid (red).
- * Receipts are approved or rejected right away, so nothing waits in between.
+ * Donut of paid vs not-paid tuition. Slices: paid (green), pending (red,
+ * striped: receipts the cashier is still reviewing), not yet paid (red).
  * Hover or focus a slice / legend row to read it in the centre.
  */
 // centerSub: an optional short second line under the note (e.g. a negative balance).
-const TuitionDonut = ({ paid, unpaid, total, centerNote, centerSub }) => {
+const TuitionDonut = ({ paid, pending = 0, unpaid, total, centerNote, centerSub }) => {
+  const patternId = `stripes-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const [active, setActive] = useState(null);
 
   const slices = [
     { key: "paid", label: "Paid", value: paid, stroke: LEDGER_COLORS.paid },
+    { key: "pending", label: "Pending", value: pending, stroke: `url(#${patternId})` },
     { key: "unpaid", label: "Not yet paid", value: unpaid, stroke: LEDGER_COLORS.unpaid },
   ];
   const visible = slices.filter((slice) => slice.value > 0);
@@ -44,7 +46,13 @@ const TuitionDonut = ({ paid, unpaid, total, centerNote, centerSub }) => {
     <figure className="m-0 flex flex-col items-center gap-5 sm:flex-row sm:items-center">
       <div className="relative h-44 w-44 shrink-0">
         <svg viewBox={`0 0 ${SIZE} ${SIZE}`} className="h-full w-full -rotate-90" role="img"
-          aria-label={`${paidPct}% of tuition paid: ${peso(paid)} paid, ${peso(unpaid)} not yet paid, of ${peso(total)}.`}>
+          aria-label={`${paidPct}% of tuition paid: ${peso(paid)} paid, ${peso(pending)} pending, ${peso(unpaid)} not yet paid, of ${peso(total)}.`}>
+          <defs>
+            <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="6" height="6" fill={LEDGER_COLORS.pendingTint} />
+              <rect width="3" height="6" fill={LEDGER_COLORS.unpaid} />
+            </pattern>
+          </defs>
           {/* Track */}
           <circle cx="60" cy="60" r={RADIUS} fill="none" stroke="#f3f4f6" strokeWidth={STROKE} />
           {arcs.map((arc) => (

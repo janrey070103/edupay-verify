@@ -14,6 +14,7 @@ import SortSelect from "../components/ui/SortSelect";
 import PdfButton from "../components/ui/PdfButton";
 import { downloadReportPdf, fetchAllRows, pdfDate } from "../utils/pdfReport";
 import { downloadAttendancePdf } from "../utils/rosterPdf";
+import { examTimeText } from "../utils/examTime";
 
 // Department-scoped reports for the Admin. They show clearance, never peso amounts.
 const TERMS = [
@@ -386,7 +387,7 @@ const ExamAttendanceReport = () => {
                   <div className="min-w-0 flex-1">
                     <p className="font-bold text-gray-800">{exam.subjectCode} — {exam.subject}</p>
                     <p className="text-xs text-gray-500">
-                      {TERM_LABEL[exam.examType]} · {formatDay(exam.examDate)} · {exam.schedule} · {(exam.sections || []).map((s) => s.name).join(", ") || exam.course}
+                      {TERM_LABEL[exam.examType]} · {formatDay(exam.examDate)} · {examTimeText(exam)} · {(exam.sections || []).map((s) => s.name).join(", ") || exam.course}
                     </p>
                   </div>
                   {attendance && (

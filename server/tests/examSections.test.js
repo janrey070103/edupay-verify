@@ -6,18 +6,18 @@ const { readSections, resolveSectionProctors, forTeacher, examProctorIds } = req
 
 test("sections: named from course and year plus one letter; room and proctor required; at least one", () => {
   const ctx = { course: "BSIT", courseYear: "1" };
-  const ok = readSections([{ letter: "a", room: "Rm 201", proctorId: "t1" }, { letter: "B", room: "Rm 202", proctorId: "t2" }], ctx);
+  const ok = readSections([{ letter: "a", room: "B201", proctorId: "t1" }, { letter: "B", room: "B202", proctorId: "t2" }], ctx);
   assert.deepEqual(ok.sections.map((s) => s.name), ["BSIT-1A", "BSIT-1B"]);
-  assert.equal(readSections([{ letter: "A", room: "R", proctorId: "t1" }], { course: "BECEd", courseYear: 2 }).sections[0].name, "BECEd-2A",
+  assert.equal(readSections([{ letter: "A", room: "B101", proctorId: "t1" }], { course: "BECEd", courseYear: 2 }).sections[0].name, "BECEd-2A",
     "the course code is kept as written");
   assert.match(readSections([], ctx).error, /at least one section/);
-  assert.match(readSections([{ letter: "AB", room: "R", proctorId: "t1" }], ctx).error, /one letter/);
-  assert.match(readSections([{ letter: "1", room: "R", proctorId: "t1" }], ctx).error, /one letter/);
+  assert.match(readSections([{ letter: "AB", room: "B101", proctorId: "t1" }], ctx).error, /one letter/);
+  assert.match(readSections([{ letter: "1", room: "B101", proctorId: "t1" }], ctx).error, /one letter/);
   assert.match(readSections([{ letter: "A", proctorId: "t1" }], ctx).error, /room for section BSIT-1A/);
-  assert.match(readSections([{ letter: "A", room: "R" }], ctx).error, /proctor for section BSIT-1A/);
-  assert.match(readSections([{ letter: "A", room: "R", proctorId: "t1" }, { letter: "a", room: "S", proctorId: "t2" }], ctx).error, /listed twice/);
-  assert.match(readSections([{ letter: "A", room: "R", proctorId: "t1" }, { letter: "B", room: "S", proctorId: "t1" }], ctx).error, /only one section at a time/);
-  assert.match(readSections([{ letter: "A", room: "R", proctorId: "t1" }], { course: "BSIT" }).error, /course year/);
+  assert.match(readSections([{ letter: "A", room: "B101" }], ctx).error, /proctor for section BSIT-1A/);
+  assert.match(readSections([{ letter: "A", room: "B101", proctorId: "t1" }, { letter: "a", room: "B102", proctorId: "t2" }], ctx).error, /listed twice/);
+  assert.match(readSections([{ letter: "A", room: "B101", proctorId: "t1" }, { letter: "B", room: "B102", proctorId: "t1" }], ctx).error, /only one section at a time/);
+  assert.match(readSections([{ letter: "A", room: "B101", proctorId: "t1" }], { course: "BSIT" }).error, /course year/);
   assert.equal(readSections(undefined, ctx).sections, undefined, "not sent = leave sections unchanged");
 });
 
@@ -60,7 +60,7 @@ test("a teacher can proctor at most 10 subjects in one exam term", async (t) => 
   Exam.find = (q) => { query = q; return { select: () => ({ lean: async () => tenExams }) }; };
   const names = new Map([["t1", { name: "Ana Cruz" }]]);
   const exam = { examDate: new Date("2026-11-20T00:00:00+08:00"), examType: "PreFinal" };
-  assert.match(await proctorLoadProblem(["t1"], names, exam), /Ana Cruz already proctors 10 subjects this PreFinal term/);
+  assert.match(await proctorLoadProblem(["t1"], names, exam), /Ana Cruz already proctors 10 exams this PreFinal exam week/);
   assert.equal(query.examType, "PreFinal", "counted per term");
   assert.deepEqual(query.status, { $ne: "Cancelled" });
   Exam.find = () => ({ select: () => ({ lean: async () => tenExams.slice(0, 9) }) });

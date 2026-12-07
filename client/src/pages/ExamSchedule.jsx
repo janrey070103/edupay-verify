@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   createExam,
   getAllExams,
+  getExamBookings,
   getExamsForMonth,
   deleteExam,
   updateExam,
@@ -18,6 +19,7 @@ import ExamTimeInput from "../components/ui/ExamTimeInput";
 import ExamSectionsEditor from "../components/ExamSectionsEditor";
 import { emptySection, sectionsFromExam, sectionsPayload, sectionsProblem } from "../utils/examSections";
 import { markMissing } from "../utils/fieldAlerts";
+import { proctorProblem, roomProblem, sameExam, slotProblem } from "../utils/timeSlots";
 
 import { examTimeProblem } from "../utils/examTime";
 import { examPeriodForDate, examScheduleProblem, isPastDay, manilaMidnight, TERM_LABELS,
@@ -143,7 +145,14 @@ const ExamSchedule = () => {
   };
 
   const handleDateClick = (day) => {
-    const date = new Date(year, month, day);
+    let date = new Date(year, month, day);
+    // No exams on Sunday: the date moves to the Monday after (the next month's
+    // calendar opens when that Monday is the 1st).
+    if (date.getDay() === 0) {
+      date = new Date(year, month, day + 1);
+      if (date.getMonth() !== month) setCurrentDate(new Date(date.getFullYear(), date.getMonth(), 1));
+      showToast(`There are no exams on Sunday. Moved to ${formatDate(date)}.`, "info");
+    }
     setSelectedDate(date);
     // Past days can be viewed (their exams are listed) but not scheduled.
     if (isPastDay(date)) {
@@ -209,6 +218,9 @@ const ExamSchedule = () => {
     }
     const timeProblem = examTimeProblem(formData);
     if (timeProblem) { showToast(timeProblem, "error"); return; }
+    if (duplicate) { showToast(duplicate, "error"); return; }
+    const taken = slotProblem(formData.startTime, { ...formData, sections }, bookings?.exams);
+    if (taken) { showToast(`This time slot is already scheduled (${taken}). Choose another.`, "error"); return; }
     const scheduleProblem = examScheduleProblem({ examDate: manilaMidnight(selectedDate), examType: formData.examType,
       startTime: formData.timeMode === "picker" ? formData.startTime : undefined });
     if (scheduleProblem) { showToast(scheduleProblem, "error"); return; }
@@ -248,6 +260,9 @@ const ExamSchedule = () => {
     }
     const timeProblem = examTimeProblem(formData);
     if (timeProblem) { showToast(timeProblem, "error"); return; }
+    if (duplicate) { showToast(duplicate, "error"); return; }
+    const taken = slotProblem(formData.startTime, { ...formData, sections }, bookings?.exams);
+    if (taken) { showToast(`This time slot is already scheduled (${taken}). Choose another.`, "error"); return; }
     const newStart = formData.timeMode === "picker" ? formData.startTime : undefined;
     const scheduleProblem = examScheduleProblem({ examDate: selectedExam.examDate, examType: formData.examType, startTime: newStart },
       new Date(), { checkPast: Boolean(newStart) && newStart !== selectedExam.startTime });
@@ -319,6 +334,25 @@ const ExamSchedule = () => {
   // The exam period of the date being scheduled or edited.
   const drawerDate = drawerMode === "edit" ? selectedExam?.examDate : selectedDate && manilaMidnight(selectedDate);
   const drawerPeriod = drawerDate ? examPeriodForDate(drawerDate) : null;
+  // What is already taken that day (slots, rooms, proctors), refreshed whenever
+  // the drawer opens. The server checks the same rules when saving.
+  const bookingDay = showDrawer && drawerDate ? new Date(drawerDate).toISOString() : "";
+  const bookingExclude = drawerMode === "edit" ? selectedExam?._id || "" : "";
+  const [loadedBookings, setLoadedBookings] = useState(null);
+  const bookingKey = `${bookingDay}|${bookingExclude}|${formData.examType}`;
+  const bookings = loadedBookings?.key === bookingKey ? loadedBookings.data : null;
+  useEffect(() => {
+    if (!bookingDay) return undefined;
+    let active = true;
+    getExamBookings({ date: bookingDay, examType: formData.examType, excludeId: bookingExclude })
+      .then((data) => { if (active) setLoadedBookings({ key: bookingKey, data }); })
+      .catch(() => {}); // the server still checks when saving
+    return () => { active = false; };
+  }, [bookingDay, bookingExclude, bookingKey, formData.examType]);
+  const draft = { ...formData, sections };
+  // The same exam (subject, course, year, term) is scheduled only once.
+  const scheduled = showDrawer ? sameExam(formData, exams, bookingExclude) : null;
+  const duplicate = scheduled ? `${scheduled.subjectCode} is already scheduled for ${scheduled.course} year ${scheduled.courseYear} on ${formatDate(scheduled.examDate)}, ${scheduled.schedule}. To add a section, edit that exam.` : "";
   const termCorrected = drawerMode === "edit" && selectedExam && drawerPeriod?.kind === "term" && selectedExam.examType !== drawerPeriod.term;
   const selectedIsPast = selectedDate ? isPastDay(selectedDate) : false;
   // The 4-day period of the term being edited, and of every term shown this month.
@@ -369,6 +403,7 @@ const ExamSchedule = () => {
                   day &&
                   new Date(year, month, day).toDateString() === new Date().toDateString();
                 const isPast = day && isPastDay(new Date(year, month, day));
+                const isSunday = Boolean(day) && new Date(year, month, day).getDay() === 0;
                 const cellKey = day ? manilaDayKey(manilaMidnight(new Date(year, month, day))) : "";
                 const inPeriod = day ? monthPeriods.map(({ type, period }) => ({ type, n: periodDay(period, cellKey) })).find((item) => item.n) : null;
 
@@ -377,18 +412,21 @@ const ExamSchedule = () => {
                     key={idx}
                     onClick={() => day && handleDateClick(day)}
                     disabled={!day}
-                    title={isPast ? "Past date: exams can no longer be scheduled" : undefined}
+                    title={isPast ? "Past date: exams can no longer be scheduled" : isSunday ? "No exams on Sunday: clicking moves to Monday" : undefined}
                     className={`p-2 min-h-25 border-r border-b text-left transition-colors relative group border-[0.5px] border-transparent ${
                       !day
                         ? "bg-gray-50/50 cursor-default"
                         : isPast
                           ? "bg-gray-50 opacity-60 cursor-pointer"
-                          : "bg-white hover:border-blue-100 hover:bg-blue-50/30 cursor-pointer"
+                          : isSunday
+                            ? "bg-gray-50 cursor-pointer hover:bg-gray-100"
+                            : "bg-white hover:border-blue-100 hover:bg-blue-50/30 cursor-pointer"
                     }`}
                   >
-                    <div className={`mb-1 flex items-center justify-center text-sm ${isToday ? 'w-7 h-7 rounded-md bg-blue-600 text-white font-bold shadow-sm' : 'font-semibold text-gray-700 w-7 h-7'}`}>
+                    <div className={`mb-1 flex items-center justify-center text-sm ${isToday ? 'w-7 h-7 rounded-md bg-blue-600 text-white font-bold shadow-sm' : `font-semibold w-7 h-7 ${isSunday ? "text-gray-400" : "text-gray-700"}`}`}>
                       {day}
                     </div>
+                    {isSunday && !isPast && <p className="text-[9px] font-bold uppercase tracking-wide text-gray-400">No exams</p>}
                     {inPeriod && (
                       <div className="mb-1 rounded bg-sti-gold/20 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-sti-blue" title={`${TERM_LABELS[inPeriod.type]} exam period, day ${inPeriod.n} of 4`}>
                         {TERM_LABELS[inPeriod.type]} · Day {inPeriod.n}
@@ -574,10 +612,10 @@ const ExamSchedule = () => {
             )}
           </div>
 
-          {/* Picked (start/end) or typed manually; the schedule text is what everyone sees. */}
-          <ExamTimeInput key={`${drawerMode}-${selectedExam?._id || "new"}-${showDrawer}`} value={formData}
-            onChange={(patch) => setFormData((prev) => ({ ...prev, ...patch }))} />
 
+
+          <ExamTimeInput value={formData} onChange={(patch) => setFormData((prev) => ({ ...prev, ...patch }))}
+            exams={bookings?.exams} slotProblem={(startTime) => slotProblem(startTime, draft, bookings?.exams)} />
 
           <div>
             <label htmlFor="exam-course" className="block text-sm font-semibold text-gray-700 mb-2">
@@ -620,8 +658,13 @@ const ExamSchedule = () => {
             </select>
           </div>
 
+          {duplicate && <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs font-semibold text-red-700">{duplicate}</p>}
+
           <ExamSectionsEditor sections={sections} onChange={setSections} teachers={teachers}
-            course={formData.course} courseYear={formData.courseYear} disabled={actionLoading} />
+            course={formData.course} courseYear={formData.courseYear} disabled={actionLoading}
+            roomProblem={(room) => roomProblem(room, formData.startTime, bookings?.exams)}
+            proctorProblem={(id) => proctorProblem(id, formData.startTime, bookings)} />
+
 
           {drawerMode === "edit" && selectedExam && !(selectedExam.sections?.length > 0) && (selectedExam.proctorName || selectedExam.courseSection) && (
             <p className="rounded-lg bg-amber-50 p-3 text-xs font-semibold text-amber-800">
@@ -650,7 +693,7 @@ const ExamSchedule = () => {
 
             <button
               onClick={drawerMode === "add" ? handleAddExam : handleUpdateExam}
-              disabled={actionLoading || drawerPeriod?.kind === "none"}
+              disabled={actionLoading || drawerPeriod?.kind === "none" || Boolean(duplicate)}
               className="flex-1 flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-bold text-white hover:bg-blue-700 shadow-[0_4px_14px_rgba(37,99,235,0.39)] focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-60 transition"
             >
               {actionLoading ? <IconLoader className="h-4 w-4" /> : null}
