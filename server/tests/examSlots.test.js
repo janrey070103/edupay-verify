@@ -10,10 +10,10 @@ const BOOKED = { subjectCode: "INTE 1041", schedule: "7:00 AM – 8:30 AM", star
 const exam = (overrides = {}) => ({ examDate: "2026-12-08T00:00:00+08:00", startTime: "07:00", endTime: "08:30",
   course: "BSIT", courseYear: 4, sections: [{ name: "BSIT-4G", room: "B305" }], ...overrides });
 
-const check = async (t, value, booked = [BOOKED]) => {
+const check = async (t, value, booked = [BOOKED], courses = ["BSIT", "BSCS"]) => {
   let filter;
   t.mock.method(Exam, "find", (query) => { filter = query; return { select: () => ({ lean: async () => booked }) }; });
-  return { problem: await slotProblem(value), filter };
+  return { problem: await slotProblem(value, courses), filter };
 };
 
 test("the same exam (subject, course, year, term) cannot be scheduled twice, whatever the day, time or section", async (t) => {
@@ -37,23 +37,32 @@ test("25 slots, every 30 minutes from 7:00 AM to 7:00 PM", () => {
 });
 
 test("a section cannot have two exams in the same or an overlapping slot", async (t) => {
-  assert.match((await check(t, exam())).problem, /BSIT-4G already has an exam that day at 7:00 AM – 8:30 AM \(INTE 1041\)/);
+  assert.match((await check(t, exam({ startTime: "07:30", endTime: "09:00" }))).problem, /BSIT-4G already has an exam that day at 7:00 AM – 8:30 AM \(INTE 1041\)/);
   assert.match((await check(t, exam({ startTime: "08:00", endTime: "09:30" }))).problem, /BSIT-4G already has/);
   assert.equal((await check(t, exam({ startTime: "08:30", endTime: "10:00" }))).problem, "", "back to back is fine");
 });
 
-test("a room cannot hold two exams at once, even of different courses", async (t) => {
-  const other = { course: "BSCS", courseYear: 1 };
-  assert.match((await check(t, exam({ ...other, sections: [{ name: "BSCS-1A", room: "b 202" }] }))).problem, /Room B 202 is already used|Room b 202 is already used/);
-  assert.equal((await check(t, exam({ ...other, sections: [{ name: "BSCS-1A", room: "B305" }] }))).problem, "", "same time, other class and room");
+test("one exam per time slot per day: no other year, course or section of the department", async (t) => {
+  const free = { sections: [{ name: "BSIT-3A", room: "B305" }], courseYear: 3 };
+  assert.match((await check(t, exam(free))).problem, /The 7:00 AM – 8:30 AM time slot is already scheduled that day \(INTE 1041, BSIT year 4\)/, "another year");
+  assert.match((await check(t, exam({ ...free, course: "BSCS" }))).problem, /already scheduled/, "another course");
+  assert.match((await check(t, exam({ sections: [{ name: "BSIT-4A", room: "B305" }] }))).problem, /already scheduled/, "another section of the same year");
+  assert.equal((await check(t, exam({ ...free, startTime: "08:30", endTime: "10:00" }))).problem, "", "the next slot");
+  assert.equal((await check(t, exam({ ...free, course: "BSBA" }), [BOOKED], ["BSBA"])).problem, "", "another department");
 });
 
-test("another section of the same year can take the same slot in another room", async (t) => {
-  assert.equal((await check(t, exam({ sections: [{ name: "BSIT-4A", room: "B305" }] }))).problem, "");
+test("a room cannot hold two exams at once, even of different courses", async (t) => {
+  const other = { course: "BSCS", courseYear: 1, startTime: "07:30", endTime: "09:00" };
+  assert.match((await check(t, exam({ ...other, sections: [{ name: "BSCS-1A", room: "b 202" }] }))).problem, /Room B 202 is already used|Room b 202 is already used/);
+  assert.equal((await check(t, exam({ ...other, sections: [{ name: "BSCS-1A", room: "B305" }] }))).problem, "", "overlapping time, other class and room");
+});
+
+test("another section of the same year can take an overlapping slot in another room", async (t) => {
+  assert.equal((await check(t, exam({ startTime: "07:30", endTime: "09:00", sections: [{ name: "BSIT-4A", room: "B305" }] }))).problem, "");
 });
 
 test("an older exam without sections blocks its whole course and year", async (t) => {
-  assert.match((await check(t, exam(), [{ ...BOOKED, sections: [], room: "Main" }])).problem, /BSIT-4 already has/);
+  assert.match((await check(t, exam({ startTime: "07:30", endTime: "09:00" }), [{ ...BOOKED, sections: [], room: "Main" }])).problem, /BSIT-4 already has/);
 });
 
 test("only that day's exams count: not cancelled ones, nor the exam being edited", async (t) => {

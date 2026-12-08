@@ -33,6 +33,17 @@ export const manilaMidnight = (date) => new Date(
 /** True when the calendar day is before today (Philippine time). */
 export const isPastDay = (date, now = new Date()) => manilaParts(manilaMidnight(date)).day < manilaParts(now).day;
 
+/**
+ * A finished exam: its end time (or the end of its day when it has no times)
+ * is already in the past, Philippine time. A finished exam can no longer be
+ * edited. Same rule as server/config/examWindows.js examFinished().
+ */
+export const isExamFinished = (exam, now = new Date()) => {
+  const { day } = manilaParts(exam.examDate);
+  const endTime = /^\d{2}:\d{2}$/.test(String(exam.endTime || "")) ? `${exam.endTime}:00` : "23:59:59";
+  return new Date(`${day}T${endTime}+08:00`).getTime() <= new Date(now).getTime();
+};
+
 /** { kind: "term", semester, term, monthName } | { kind: "none", monthName } */
 export const examPeriodForDate = (value) => {
   const { month } = manilaParts(value);

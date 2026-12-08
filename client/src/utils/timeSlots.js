@@ -1,7 +1,7 @@
 // Exam time slots: every 30 minutes from 7:00 AM, each 1 hour 30 minutes; the
-// last is 7:00 PM - 8:30 PM. On one day a section, a room or a proctor can have
-// only one exam at a time; other classes may share the slot in other rooms. The
-// same exam (subject, course, year, term) is scheduled only once. Keep in sync with server/config/timeSlots.js and
+// last is 7:00 PM - 8:30 PM. On one day a slot holds one exam of the department
+// (with all its sections), and a section, a room or a proctor can have only one
+// exam at a time. The same exam (subject, course, year, term) is scheduled only once. Keep in sync with server/config/timeSlots.js and
 // server/services/examSlots.js (the server has the final say).
 import { endTimeFor, scheduleFromTimes } from "./examTime.js";
 import { sectionPrefix } from "./examSections.js";
@@ -36,11 +36,14 @@ export const proctorProblem = (teacherId, startTime, bookings) => {
 
 /**
  * Why a slot is taken for the exam being entered (draft: course, courseYear and
- * the sections' letters, rooms and proctors), or "".
+ * the sections' letters, rooms and proctors), or "". courses: the department's
+ * course codes; their exams each use up a slot for every course and year.
  */
-export const slotProblem = (startTime, draft, exams) => {
+export const slotProblem = (startTime, draft, exams, courses = []) => {
   const prefix = sectionPrefix(draft.course, draft.courseYear);
+  const inDepartment = new Set(courses.map(key));
   for (const exam of at(startTime, exams)) {
+    if (exam.startTime === startTime && inDepartment.has(key(exam.course))) return `${exam.course} year ${exam.courseYear}, ${exam.subjectCode}`;
     const names = (draft.sections || []).filter((section) => prefix && section.letter).map((section) => `${prefix}${section.letter}`);
     const sameYear = prefix && key(exam.course) === key(draft.course) && (!exam.courseYear || Number(exam.courseYear) === Number(draft.courseYear));
     const name = sameYear && !exam.sections?.length ? prefix

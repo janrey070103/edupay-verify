@@ -2,8 +2,8 @@ const mongoose = require("mongoose");
 const Exam = require("../Models/Exam");
 const User = require("../Models/User");
 const Notification = require("../Models/Notification");
-const { courseScope, inScope, ownsCourse } = require("../utils/adminScope");
-const { examScheduleProblem, examPeriodProblem, manilaMonthRange, skipSunday } = require("../config/examWindows");
+const { courseScope, inScope, ownsCourse, scopeCodes } = require("../utils/adminScope");
+const { examScheduleProblem, examPeriodProblem, examFinished, manilaMonthRange, skipSunday } = require("../config/examWindows");
 const { MAX_SUBJECTS_PER_TERM, sectionName, readSections, resolveSectionProctors, examProctorIds, notifySectionChanges, notifyTeacher,
   forTeacher, proctoredBy, notifyStudentsOfExam } = require("../services/examSections");
 
@@ -92,8 +92,9 @@ const createExam = async (req, res) => {
     // Every exam has its sections, each with its own room and proctor (e.g. BSIT-1A).
     const sectionInput = readSections(req.body.sections ?? [], { course, courseYear });
     if (sectionInput.error) return res.status(400).json({ message: sectionInput.error });
-    // The slot must be free that day for these sections and rooms.
-    const taken = await slotProblem({ examDate, startTime: times.startTime, endTime: times.endTime, course, courseYear, sections: sectionInput.sections });
+    // The slot must be free that day (one exam per slot in the department).
+    const taken = await slotProblem({ examDate, startTime: times.startTime, endTime: times.endTime, course, courseYear, sections: sectionInput.sections },
+      (await scopeCodes(req.user.department)).mine);
     if (taken) return res.status(409).json({ message: taken });
     const resolved = await resolveSectionProctors(sectionInput.sections,
       { examDate: new Date(examDate), examType, startTime: times.startTime, endTime: times.endTime });
@@ -202,6 +203,10 @@ const updateExam = async (req, res) => {
       return res.status(404).json({ message: "Exam not found." });
     }
     if (!await inScope(req, exam.course, EXAM_SCOPE)) return res.status(403).json({ message: OUT_OF_SCOPE });
+    // A finished exam is history: its schedule and details can no longer change.
+    if (examFinished(exam)) {
+      return res.status(409).json({ message: "This exam has already finished and can no longer be edited." });
+    }
     // What students see: day, time and rooms. They are told only when one changes.
     const studentView = (doc) => JSON.stringify([new Date(doc.examDate).toISOString().slice(0, 10), doc.startTime, doc.endTime, doc.schedule,
       (doc.sections || []).map((section) => [section.name, section.room])]);
@@ -253,7 +258,7 @@ const updateExam = async (req, res) => {
         startTime: timesGiven ? times.startTime : exam.startTime, endTime: timesGiven ? times.endTime : exam.endTime,
         sections: sectionInput.sections ?? (exam.sections || []).map((section) => ({
           name: sectionName(nextCourse, nextYear, String(section.name).slice(-1)), room: section.room })),
-        room: exam.room });
+        room: exam.room }, (await scopeCodes(req.user.department)).mine);
       if (taken) return res.status(409).json({ message: taken });
     }
     let nextSections;
@@ -492,6 +497,10 @@ const getExamAttendance = async (req, res) => {
     const exam = await Exam.findById(req.params.id).lean();
     if (!exam) return res.status(404).json({ message: "Exam not found." });
     if (!await inScope(req, exam.course, EXAM_SCOPE)) return res.status(403).json({ message: OUT_OF_SCOPE });
+    // Until the exam ends, everyone not scanned yet would count as absent.
+    if (!examFinished(exam)) {
+      return res.status(409).json({ message: "This exam has not finished yet. Its attendance is available once the exam ends." });
+    }
     const [sections, permits] = await Promise.all([
       rosterForExam(exam),
       ExamPermit.find({ "scans.examId": exam._id }).select("studentId scans").lean(),

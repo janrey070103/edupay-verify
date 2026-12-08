@@ -15,6 +15,7 @@ import PdfButton from "../components/ui/PdfButton";
 import { downloadReportPdf, fetchAllRows, pdfDate } from "../utils/pdfReport";
 import { downloadAttendancePdf } from "../utils/rosterPdf";
 import { examTimeText } from "../utils/examTime";
+import { isExamFinished } from "../utils/examPeriod";
 
 // Department-scoped reports for the Admin. They show clearance, never peso amounts.
 const TERMS = [
@@ -339,7 +340,10 @@ const ExamAttendanceReport = () => {
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [examType, setExamType] = useState("");
-  const [exams, setExams] = useState(null);
+  const [allExams, setExams] = useState(null);
+  // Attendance is only for finished exams (the server refuses the others too).
+  const exams = allExams && allExams.filter((exam) => isExamFinished(exam));
+  const unfinished = allExams ? allExams.length - exams.length : 0;
   const [open, setOpen] = useState({}); // examId -> attendance
 
   const load = useCallback(() => getExamScheduleReport(year, month, examType || undefined)
@@ -368,15 +372,21 @@ const ExamAttendanceReport = () => {
           <option value="">All terms</option>
           {TERMS.map((term) => <option key={term.value} value={term.value}>{term.label}</option>)}
         </select>
-        <PdfButton className="ml-auto" label="All attendance (PDF)" onExport={async () => {
+        {exams?.length > 0 && <PdfButton className="ml-auto" label="All attendance (PDF)" onExport={async () => {
           const all = [];
           for (const exam of exams || []) all.push(await getExamAttendance(exam._id));
           await downloadAttendancePdf(all, { fileName: `exam-attendance-${year}-${String(month).padStart(2, "0")}` });
-        }} />
+        }} />}
       </div>
+      {unfinished > 0 && (
+        <p className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-sti-blue" role="note">
+          {unfinished} {unfinished === 1 ? "exam has" : "exams have"} not finished yet. Attendance appears here, and can be saved as PDF, once the exam ends.
+        </p>
+      )}
 
       {exams === null ? <Skeleton className="h-40 w-full rounded-xl" /> : exams.length === 0 ? (
-        <EmptyState icon={IconInbox} title="No exams" description="No exams were scheduled for this month." />
+        <EmptyState icon={IconInbox} title={unfinished ? "No finished exams yet" : "No exams"}
+          description={unfinished ? "Attendance is available after each exam ends." : "No exams were scheduled for this month."} />
       ) : (
         <ul className="space-y-3">
           {exams.map((exam) => {

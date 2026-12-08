@@ -1,8 +1,9 @@
 // Two checks when an exam is scheduled:
-//   - time slot: on one day a class (section) or a room cannot have two exams at
-//     overlapping times; 7:00-8:30 also blocks 7:30 and 8:00, but not 8:30. Other
-//     classes may use the same slot in other rooms. (The same rule for proctors
-//     is in examSections.resolveSectionProctors.)
+//   - time slot: one exam per slot per day in a department. Once a slot is used,
+//     no other course, year or section can take it (an exam's own sections share
+//     it). Also, a class (section) or a room cannot have exams at overlapping
+//     times: 7:00-8:30 blocks 7:30 and 8:00 for them, but not 8:30. (The same
+//     rule for proctors is in examSections.resolveSectionProctors.)
 //   - same exam: a subject is scheduled once per course, year and term.
 const Exam = require("../Models/Exam");
 const { manilaMonthRange } = require("../config/examWindows");
@@ -40,9 +41,11 @@ const sharedWith = (exam, other) => {
 
 /**
  * exam: { _id?, examDate, startTime, endTime, course, courseYear, sections }.
+ * courses: the department's course codes (every course when not given).
  * Returns a message when its slot is taken that day, else "".
  */
-const slotProblem = async (exam) => {
+const slotProblem = async (exam, courses) => {
+  const department = courses && new Set(courses.map(key));
   const day = new Date(exam.examDate).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
   const start = new Date(`${day}T00:00:00+08:00`);
   const others = await Exam.find({
@@ -50,6 +53,9 @@ const slotProblem = async (exam) => {
     status: { $ne: "Cancelled" }, examDate: { $gte: start, $lt: new Date(start.getTime() + DAY) },
   }).select("subjectCode schedule startTime endTime course courseYear room sections").lean();
   for (const other of others) {
+    if (exam.startTime && exam.startTime === other.startTime && (!department || department.has(key(other.course)))) {
+      return `The ${other.schedule} time slot is already scheduled that day (${other.subjectCode}, ${other.course} year ${other.courseYear}). Choose another time slot.`;
+    }
     const shared = overlaps(exam, other) ? sharedWith(exam, other) : null;
     if (shared?.type === "class") return `${shared.name} already has an exam that day at ${other.schedule} (${other.subjectCode}). Choose another time slot.`;
     if (shared?.type === "room") return `Room ${shared.name} is already used that day at ${other.schedule} (${other.subjectCode}). Choose another time slot or room.`;

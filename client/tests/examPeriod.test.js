@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { examPeriodForDate, examScheduleProblem } from "../src/utils/examPeriod.js";
+import { examPeriodForDate, examScheduleProblem, isExamFinished } from "../src/utils/examPeriod.js";
 
 // Nov 13, 2026, 10:00 AM Manila (Pre-Finals month).
 const NOW = new Date("2026-11-13T02:00:00Z");
@@ -15,6 +15,13 @@ test("client rules match the server: past dates, passed start times, and term mo
   assert.equal(examScheduleProblem({ examDate: manila("2026-12-03"), examType: "Final" }, NOW), null);
   assert.match(examScheduleProblem({ examDate: manila("2027-08-03"), examType: "Prelim" }, NOW), /August has no exam period/);
   assert.match(examScheduleProblem({ examDate: manila("2027-06-03"), examType: "Prelim" }, NOW), /June has no exam period/);
+});
+
+test("finished exams cannot be edited; running or upcoming ones can", () => {
+  assert.equal(isExamFinished({ examDate: manila("2026-11-13"), endTime: "11:30" }, NOW), false);
+  assert.equal(isExamFinished({ examDate: manila("2026-11-13"), endTime: "10:00" }, NOW), true);
+  assert.equal(isExamFinished({ examDate: manila("2026-11-12") }, NOW), true);
+  assert.equal(isExamFinished({ examDate: manila("2026-11-14") }, NOW), false);
 });
 
 test("periods by month", () => {

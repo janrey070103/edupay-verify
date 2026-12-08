@@ -22,7 +22,7 @@ import { markMissing } from "../utils/fieldAlerts";
 import { proctorProblem, roomProblem, sameExam, slotProblem } from "../utils/timeSlots";
 
 import { examTimeProblem } from "../utils/examTime";
-import { examPeriodForDate, examScheduleProblem, isPastDay, manilaMidnight, TERM_LABELS,
+import { examPeriodForDate, examScheduleProblem, isExamFinished, isPastDay, manilaMidnight, TERM_LABELS,
   examPeriodProblem, examPeriodWindow, manilaDayKey, periodDay, rangeText } from "../utils/examPeriod";
 
 const MONTHS = [
@@ -51,7 +51,8 @@ const formatDate = (dateStr) => {
 
 const ExamSchedule = () => {
   const { showToast } = useToast();
-  const { myActiveCourses } = useMyCourses();
+  const { myCourses, myActiveCourses } = useMyCourses();
+  const departmentCourses = myCourses.map((item) => item.code);
 
   const [currentDate, setCurrentDate] = useState(new Date());
   const [exams, setExams] = useState([]);
@@ -182,6 +183,11 @@ const ExamSchedule = () => {
   };
 
   const handleEditExam = (exam) => {
+    // A finished exam is history: the schedule can no longer be changed.
+    if (isExamFinished(exam)) {
+      showToast("This exam has already finished and can no longer be edited.", "info");
+      return;
+    }
     setDrawerMode("edit");
     setSelectedExam(exam);
     const period = examPeriodForDate(exam.examDate);
@@ -219,7 +225,7 @@ const ExamSchedule = () => {
     const timeProblem = examTimeProblem(formData);
     if (timeProblem) { showToast(timeProblem, "error"); return; }
     if (duplicate) { showToast(duplicate, "error"); return; }
-    const taken = slotProblem(formData.startTime, { ...formData, sections }, bookings?.exams);
+    const taken = slotProblem(formData.startTime, { ...formData, sections }, bookings?.exams, departmentCourses);
     if (taken) { showToast(`This time slot is already scheduled (${taken}). Choose another.`, "error"); return; }
     const scheduleProblem = examScheduleProblem({ examDate: manilaMidnight(selectedDate), examType: formData.examType,
       startTime: formData.timeMode === "picker" ? formData.startTime : undefined });
@@ -261,7 +267,7 @@ const ExamSchedule = () => {
     const timeProblem = examTimeProblem(formData);
     if (timeProblem) { showToast(timeProblem, "error"); return; }
     if (duplicate) { showToast(duplicate, "error"); return; }
-    const taken = slotProblem(formData.startTime, { ...formData, sections }, bookings?.exams);
+    const taken = slotProblem(formData.startTime, { ...formData, sections }, bookings?.exams, departmentCourses);
     if (taken) { showToast(`This time slot is already scheduled (${taken}). Choose another.`, "error"); return; }
     const newStart = formData.timeMode === "picker" ? formData.startTime : undefined;
     const scheduleProblem = examScheduleProblem({ examDate: selectedExam.examDate, examType: formData.examType, startTime: newStart },
@@ -482,17 +488,23 @@ const ExamSchedule = () => {
               </div>
             ) : (
               <div className="space-y-2">
-                {examsForSelectedDate.map((exam) => (
+                {examsForSelectedDate.map((exam) => {
+                  const finished = isExamFinished(exam);
+                  return (
                   <button
                     key={exam._id}
                     onClick={() => handleEditExam(exam)}
-                    className="w-full text-left rounded-lg border border-gray-200 p-3 hover:bg-blue-50 transition"
+                    title={finished ? "This exam has finished; it can no longer be edited" : "Edit this exam"}
+                    className={`w-full text-left rounded-lg border border-gray-200 p-3 transition ${finished ? "cursor-not-allowed bg-gray-50 opacity-75" : "hover:bg-blue-50"}`}
                   >
                     <p className="font-semibold text-sm text-gray-800">
                       {exam.subjectCode}
                       <span className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-bold ${exam.course ? "bg-blue-50 text-sti-blue" : "bg-amber-50 text-amber-700"}`}>
                         {exam.course || "No course"}
                       </span>
+                      {finished && (
+                        <span className="ml-2 rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-bold uppercase text-gray-600">Finished</span>
+                      )}
                     </p>
                     <p className="text-xs text-gray-600">{exam.schedule}</p>
                     {exam.sections?.length > 0 ? (
@@ -514,7 +526,8 @@ const ExamSchedule = () => {
                       <p className="text-xs text-red-600 mt-1">No proctor assigned</p>
                     )}
                   </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -615,7 +628,7 @@ const ExamSchedule = () => {
 
 
           <ExamTimeInput value={formData} onChange={(patch) => setFormData((prev) => ({ ...prev, ...patch }))}
-            exams={bookings?.exams} slotProblem={(startTime) => slotProblem(startTime, draft, bookings?.exams)} />
+            exams={bookings?.exams} slotProblem={(startTime) => slotProblem(startTime, draft, bookings?.exams, departmentCourses)} />
 
           <div>
             <label htmlFor="exam-course" className="block text-sm font-semibold text-gray-700 mb-2">

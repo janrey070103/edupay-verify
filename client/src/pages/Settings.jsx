@@ -6,7 +6,7 @@ import { useMyCourses, departmentName } from "../hooks/useCatalog";
 import { formatLastFirst } from "../utils/userPresentation";
 import Skeleton from "../components/ui/Skeleton";
 import Modal from "../components/ui/Modal";
-import { IconLoader } from "../components/icons/Icons";
+import { IconEye, IconEyeOff, IconLoader } from "../components/icons/Icons";
 
 const INPUT = "min-h-11 w-full rounded-lg border border-gray-200 px-3 text-sm focus:border-sti-blue focus:outline-none focus:ring-2 focus:ring-sti-blue/20";
 const CARD = "rounded-xl border border-gray-100 bg-white p-5 shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:p-5";
@@ -41,6 +41,7 @@ const PasswordForm = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [shown, setShown] = useState({}); // which passwords are visible
 
   // Checks the form, then asks "Are you sure?" before changing anything.
   const submit = (event) => {
@@ -59,6 +60,7 @@ const PasswordForm = () => {
     try {
       await changeMyPassword(form.current, form.next);
       setForm({ current: "", next: "", confirm: "" });
+      setShown({});
       showToast("Password changed.", "success");
     } catch (err) {
       setError(err.response?.data?.message || "Could not change the password.");
@@ -70,8 +72,15 @@ const PasswordForm = () => {
   const field = (key, label, autoComplete) => (
     <div>
       <label htmlFor={`pw-${key}`} className="mb-1 block text-sm font-semibold text-gray-700">{label}</label>
-      <input id={`pw-${key}`} type="password" autoComplete={autoComplete} value={form[key]}
-        onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={INPUT} />
+      <div className="relative">
+        <input id={`pw-${key}`} type={shown[key] ? "text" : "password"} autoComplete={autoComplete} value={form[key]}
+          onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={`${INPUT} pr-12 [&::-ms-reveal]:hidden`} />
+        <button type="button" onClick={() => setShown({ ...shown, [key]: !shown[key] })}
+          aria-label={shown[key] ? "Hide password" : "Show password"} title={shown[key] ? "Hide password" : "Show password"} aria-controls={`pw-${key}`}
+          className="absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center rounded-r-lg text-gray-400 hover:text-sti-blue focus:outline-none focus-visible:ring-2 focus-visible:ring-sti-blue/30">
+          {shown[key] ? <IconEyeOff /> : <IconEye />}
+        </button>
+      </div>
     </div>
   );
 

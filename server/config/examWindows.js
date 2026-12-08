@@ -202,6 +202,17 @@ const manilaMonthRange = (value) => {
 };
 
 /**
+ * A finished exam: its slot is over. An exam with a picked end time finishes at
+ * that time on its Manila day; an older exam without times when its day ends.
+ * A finished exam can no longer be edited.
+ */
+const examFinished = (exam, now = new Date()) => {
+  const { day } = manilaParts(exam.examDate);
+  const endTime = /^\d{2}:\d{2}$/.test(String(exam.endTime || "")) ? `${exam.endTime}:00` : "23:59:59";
+  return new Date(`${day}T${endTime}+08:00`).getTime() <= new Date(now).getTime();
+};
+
+/**
  * There are no exams on Sunday: an exam date on a Sunday (Philippine time)
  * moves to the Monday after. Returns { date, moved }.
  */
@@ -213,5 +224,5 @@ const skipSunday = (value) => {
 };
 
 module.exports = { TERM_MONTHS, termWindow, windowState, windowProblem, describeWindow,
-  examPeriodForDate, examScheduleProblem, termDateProblem,
+  examPeriodForDate, examScheduleProblem, termDateProblem, examFinished,
   PERIOD_DAYS, examPeriodWindow, examPeriodProblem, manilaMonthRange, skipSunday };

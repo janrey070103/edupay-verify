@@ -24,6 +24,8 @@ const SUPER_ADMIN_TAKEN = "Only one Super Admin account is allowed.";
 const { currentSchoolYear } = require("../config/schoolYear");
 
 const ALLOWED_ROLES = ["student", "cashier", "admin", "teacher", "super_admin"];
+// Order roles the way the reports show them (students first, Super Admin last).
+const ROLE_ORDER = ["student", "teacher", "cashier", "admin", "super_admin"];
 const validEmail = (value) => /^\S+@\S+\.\S+$/.test(String(value || ""));
 const SECTION_ERROR = "Enter the student's section letter (A to Z), e.g. A for BSIT-1A.";
 const readSectionLetter = (value) => String(value ?? "").trim().toUpperCase();
@@ -115,15 +117,55 @@ const getAllUsers = async (req, res) => {
   }
 };
 
+// First moment of the month `back` months ago, in Philippine time. Used by the
+// registration trend so its month buckets match the client's labels.
+const phMonthStart = (back) => {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Manila", year: "numeric", month: "numeric" })
+    .formatToParts(new Date());
+  const year = Number(parts.find((part) => part.type === "year").value);
+  const month = Number(parts.find((part) => part.type === "month").value); // 1-12
+  return new Date(Date.UTC(year, month - 1 - back, 1) - 8 * 60 * 60 * 1000);
+};
+
 const getUserSummary = async (_req, res) => {
   try {
-    const [totalUsers, activeStudents, pendingStudents, unlistedCourse] = await Promise.all([
+    const [totalUsers, activeStudents, pendingStudents, unlistedCourse, roleRows, verificationRows,
+      inactiveUsers, monthlyRows] = await Promise.all([
       User.countDocuments({}),
       User.countDocuments({ role: "student", isActive: { $ne: false } }),
       User.countDocuments({ role: "student", verificationStatus: "pending" }),
       User.countDocuments(await unlistedCourseFilter()),
+      User.aggregate([{ $group: { _id: "$role", count: { $sum: 1 } } }]),
+      User.aggregate([
+        { $match: { role: "student", verificationStatus: { $in: ["pending", "verified", "rejected"] } } },
+        { $group: { _id: "$verificationStatus", count: { $sum: 1 } } },
+      ]),
+      User.countDocuments({ isActive: false }),
+      User.aggregate([
+        { $match: { createdAt: { $gte: phMonthStart(5) } } },
+        { $group: {
+          _id: { $dateToString: { format: "%Y-%m", date: "$createdAt", timezone: "Asia/Manila" } },
+          count: { $sum: 1 },
+        } },
+        { $sort: { _id: 1 } },
+      ]),
     ]);
-    res.json({ totalUsers, activeStudents, pendingStudents, unlistedCourse });
+
+    const byRole = Object.fromEntries(ROLE_ORDER.map((role) => [role, 0]));
+    roleRows.forEach((row) => { if (row._id in byRole) byRole[row._id] = row.count; });
+    const byVerification = { pending: 0, verified: 0, rejected: 0 };
+    verificationRows.forEach((row) => { byVerification[row._id] = row.count; });
+
+    res.json({
+      totalUsers,
+      activeStudents,
+      pendingStudents,
+      unlistedCourse,
+      inactiveUsers,
+      byRole,
+      byVerification,
+      registrations: monthlyRows.map((row) => ({ month: row._id, count: row.count })),
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

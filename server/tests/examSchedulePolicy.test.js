@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { examScheduleProblem, examPeriodForDate, termDateProblem } = require("../config/examWindows");
+const { examScheduleProblem, examPeriodForDate, termDateProblem, examFinished } = require("../config/examWindows");
 
 // Nov 13, 2026, 10:00 AM Manila (Pre-Finals month of the 1st Semester).
 //   1st Semester: Prelim Sep · Midterm Oct · Pre-Finals Nov · Finals Dec
@@ -50,6 +50,13 @@ test("month boundaries use Philippine time", () => {
 test("checkPast: false allows correcting the term of a past exam", () => {
   assert.equal(examScheduleProblem({ examDate: manila("2026-11-02"), examType: "PreFinal" }, NOW, { checkPast: false }), null);
   assert.match(examScheduleProblem({ examDate: manila("2026-11-02"), examType: "Prelim" }, NOW, { checkPast: false }), /Pre-Finals period/);
+});
+
+test("a finished exam cannot be edited; a running or upcoming one can", () => {
+  assert.equal(examFinished({ examDate: manila("2026-11-13"), endTime: "11:30" }, NOW), false, "still running at 10:00");
+  assert.equal(examFinished({ examDate: manila("2026-11-13"), endTime: "10:00" }, NOW), true, "ended at 10:00");
+  assert.equal(examFinished({ examDate: manila("2026-11-12") }, NOW), true, "no times: its day has ended");
+  assert.equal(examFinished({ examDate: manila("2026-11-14") }, NOW), false, "tomorrow's exam");
 });
 
 test("publishing a term date: not past, and inside that term's month", () => {
